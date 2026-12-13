@@ -1,6 +1,10 @@
 package driver
 
-import "context"
+import (
+	"context"
+
+	"github.com/Adelodunpeter25/sim-go/internal/ax"
+)
 
 // Device is one emulator/simulator, normalized across platforms.
 type Device struct {
@@ -61,4 +65,13 @@ type Driver interface {
 	Key(ctx context.Context, id, code string) error
 	OpenURL(ctx context.Context, id, url string) error
 	Screenshot(ctx context.Context, id, outPath string) error
+
+	// Snapshot captures the platform accessibility tree (no screenshot).
+	// Platforms without an AX backend return an explicit error.
+	Snapshot(ctx context.Context, id string) (ax.Tree, error)
+	// DisplaySize returns the screen size in pixels (Android) or points (iOS).
+	DisplaySize(ctx context.Context, id string) (int, int, error)
+	// TapNormalized taps at normalized 0..1 coordinates. Each driver converts
+	// to its native input space (device pixels on Android, video pixels on iOS).
+	TapNormalized(ctx context.Context, id string, x, y float64) error
 }

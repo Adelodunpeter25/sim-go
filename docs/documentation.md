@@ -579,6 +579,77 @@ rotation handling, multi-display, or recording.
 
 ---
 
+---
+
+## 12. Agent control via accessibility tree (SDK-first)
+
+Agents observe and act through the accessibility tree, not screenshots. `sdk.Session` is
+a per-device state machine with versioned refs and explicit ref lifetime. No MCP, JSON-RPC,
+or tool-schema types are imported by this SDK — hosts expose these values however they want.
+
+### Quick start
+
+```go
+c := simgo.New()
+defer c.Close()
+s, err := c.Session(ctx, "android", "emulator-5554")
+if err != nil { panic(err) }
+
+obs, err := s.Snapshot(ctx)          // AX only, no image bytes
+fmt.Print(obs.Text(200))             // compact: @eN [role] "label" id=...
+
+// Act by ref (preferred), selector, or normalized point.
+res, err := s.Tap(ctx, simgo.Ref(obs.Nodes[0].Ref), simgo.ActionOptions{Settle: true})
+if err != nil { panic(err) }
+fmt.Print(res.Diff)                  // changed AX nodes with fresh refs
+
+// Verify without screenshots.
+_, err = s.Wait(ctx, "text=Welcome", 10*time.Second)
+```
+
+### API
+
+- `Client.Session(ctx, platform, id) (*Session, error)` — device must be booted.
+- `Session.Snapshot(ctx) (*Observation, error)` — full AX tree, activates a full ref frame.
+- `Session.Find(ctx, selector) (*Observation, error)` — returns matching nodes only.
+- `Session.Tap(ctx, Target, ActionOptions) (*ActionResult, error)`
+- `Session.Fill(ctx, Target, text, ActionOptions) (*ActionResult, error)`
+- `Session.Press(ctx, button, ActionOptions) (*ActionResult, error)`
+- `Session.Wait(ctx, selector, timeout) (*Observation, error)`
+- `Session.Assert(ctx, selector) error`
+- `Observation.Text(limit) string` — compact, interactive-first rendering.
+- `Client.Capabilities(platform) (Capability, bool)` — per-platform feature matrix.
+
+Targets: `Ref("@e12")`, `Select("id=submit,role=button")`, `At(x, y)` (normalized 0..1).
+Preference order: ref → selector → point.
+
+Selectors support `id`, `text`, `label`, `role`, `ref`, ANDed with commas.
+Values are case-insensitive substrings except `ref` (exact).
+
+### Ref-frame rules
+
+- A full `Snapshot` activates an `all` frame at a new generation.
+- `Find` replaces the frame with a bounded one containing only returned refs.
+- **Every mutation expires the frame at the side-effect seam — before dispatch.**
+  A failed or ambiguous dispatch still leaves it expired.
+- Typed errors: `ErrRefExpired`, `ErrRefGenerationMismatch`, `ErrRefNotIssued`,
+  `ErrTargetAmbiguous`, `ErrTargetNotFound`, `ErrTargetOffscreen`,
+  `ErrAXUnavailable`, `ErrAXSparse`.
+- Refs may carry a generation pin `@e12-s42`; mismatched pins fail loudly.
+
+### AX backends
+
+- **Android**: `adb exec-out uiautomator dump /dev/tty` parsed into normalized
+  nodes, with `wm size` for coordinate normalization. Bounded by a 15 s timeout.
+- **iOS**: `idb_companion` `accessibility_info` (pinned v1.1.8, no new binary).
+  The documented flat JSON array is parsed into the same normalized model.
+- A sparse or empty tree is reported via `Observation.Quality` and `Warning`,
+  never silently treated as complete authority.
+
+Screenshots remain available via `Client.Screenshot` for evidence/artifacts,
+but they are not part of the agent observation loop.
+
+
 ## 11. Where things live
 
 ```
