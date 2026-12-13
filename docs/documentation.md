@@ -650,6 +650,33 @@ Screenshots remain available via `Client.Screenshot` for evidence/artifacts,
 but they are not part of the agent observation loop.
 
 
+
+## 13. Screenshot bytes and app lifecycle (IDB-backed on iOS)
+
+`Client.ScreenshotBytes` returns image bytes directly (no temp file) so a host can
+turn the result into an image content block with its own size policy. The
+existing file-writing `Client.Screenshot` is unchanged.
+
+```go
+data, format, err := c.ScreenshotBytes(ctx, "android", "emulator-5554")
+// iOS: c.ScreenshotBytes(ctx, "ios", udid) uses idb_companion screenshot RPC
+```
+
+`Client.ListApps` returns installed apps with process state on iOS via
+`idb_companion list_apps`. Four iOS-specific verbs use the companion RPCs
+instead of simctl: `IDBLaunch`, `IDBTerminate`, `IDBInstall`, `IDBUninstall`.
+They mirror the existing `Launch/Terminate/Install/Uninstall` methods; hosts
+can choose which path fits their policy. Other platforms return an explicit
+unsupported error for these IDB-prefixed verbs.
+
+Why these are separate from `Session`: screenshots are evidence (not AX
+observation), and app lifecycle is device management (no refs or settle).
+Both compose over the same `Client` so any host can expose them as tools.
+
+IDB exposes many more RPCs (location, permissions, logs, crash logs, files,
+settings, media, recording). They are intentionally not wired yet; add them
+as thin typed wrappers when a host needs them, keeping the SDK transport-free.
+
 ## 11. Where things live
 
 ```

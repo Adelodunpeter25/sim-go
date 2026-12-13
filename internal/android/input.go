@@ -95,6 +95,21 @@ func (Driver) Screenshot(ctx context.Context, id, outPath string) error {
 	return nil
 }
 
+// ScreenshotBytes returns a PNG of the current screen via adb exec-out.
+func ScreenshotBytes(ctx context.Context, id string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, adbPath(), "-s", id, "exec-out", "screencap", "-p")
+	var out bytes.Buffer
+	var serr bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &serr
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("screencap: %w: %s", err, strings.TrimSpace(serr.String()))
+	}
+	return out.Bytes(), nil
+}
+
 func itoa(n int) string {
 	if n < 0 {
 		n = 0

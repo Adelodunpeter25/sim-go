@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
+
+	"github.com/Adelodunpeter25/sim-go/internal/idb"
 )
 
 // Launch starts an app by bundle ID, terminating any running instance first
@@ -38,6 +40,55 @@ func (Driver) Install(ctx context.Context, udid, appPath string) error {
 func (Driver) Uninstall(ctx context.Context, udid, bundle string) error {
 	_, err := xcrun(ctx, "simctl", "uninstall", udid, bundle)
 	return err
+}
+
+// IDBListApps returns installed apps via the companion (includes process state).
+func (Driver) IDBListApps(ctx context.Context, udid string) ([]idb.AppInfo, error) {
+	var apps []idb.AppInfo
+	err := withSession(ctx, udid, func(s *idb.Session) error {
+		var e error
+		apps, e = s.ListApps(ctx)
+		return e
+	})
+	return apps, err
+}
+
+// IDBLaunch starts an app through the companion and returns its output.
+func (Driver) IDBLaunch(ctx context.Context, udid, bundle string) (string, error) {
+	var out string
+	err := withSession(ctx, udid, func(s *idb.Session) error {
+		var e error
+		out, e = s.Launch(ctx, bundle)
+		return e
+	})
+	return out, err
+}
+
+// IDBTerminate stops an app via the companion.
+func (Driver) IDBTerminate(ctx context.Context, udid, bundle string) error {
+	return withSession(ctx, udid, func(s *idb.Session) error { return s.Terminate(ctx, bundle) })
+}
+
+// IDBUninstall removes an app via the companion.
+func (Driver) IDBUninstall(ctx context.Context, udid, bundle string) error {
+	return withSession(ctx, udid, func(s *idb.Session) error { return s.Uninstall(ctx, bundle) })
+}
+
+// IDBInstall installs a .app via the companion.
+func (Driver) IDBInstall(ctx context.Context, udid, appPath string) error {
+	return withSession(ctx, udid, func(s *idb.Session) error { return s.InstallApp(ctx, appPath) })
+}
+
+// IDBScreenshot returns screenshot bytes from the companion.
+func (Driver) IDBScreenshot(ctx context.Context, udid string) ([]byte, string, error) {
+	var data []byte
+	var format string
+	err := withSession(ctx, udid, func(s *idb.Session) error {
+		var e error
+		data, format, e = s.Screenshot(ctx)
+		return e
+	})
+	return data, format, err
 }
 
 // IsInstalled queries one bundle via `simctl listapps <udid> <bundle>`:
