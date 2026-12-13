@@ -156,13 +156,23 @@ func (s Selector) Matches(n Node) bool {
 // no wrappers, one label per node.
 func Render(nodes []Node, limit int) string {
 	ordered := make([]Node, 0, len(nodes))
+	// Contentless wrappers (no label, value or identifier) are not useful to a
+	// model and dominate Android trees. They stay in Nodes for targeting but
+	// are omitted from the compact text view.
+	visible := func(n Node) bool {
+		if n.IsInteractive() || n.Label != "" || n.Value != "" {
+			return true
+		}
+		// A bare resource-id on a non-interactive view is structural noise.
+		return n.Identifier != "" && n.Targetable
+	}
 	for _, n := range nodes {
-		if n.IsInteractive() {
+		if visible(n) && n.IsInteractive() {
 			ordered = append(ordered, n)
 		}
 	}
 	for _, n := range nodes {
-		if !n.IsInteractive() {
+		if visible(n) && !n.IsInteractive() {
 			ordered = append(ordered, n)
 		}
 	}
