@@ -16,6 +16,8 @@ It covers:
 8. Error handling contract
 9. Security model
 10. Limitations
+11. Agent control via accessibility tree (SDK-first)
+12. Screenshot bytes and app lifecycle (IDB-backed on iOS)
 
 ---
 
@@ -29,9 +31,16 @@ It covers:
 | Tap / swipe / type / key / press / open-url | ✅ | ✅ | ✅ |
 | Screenshot | ✅ | ✅ (file path) | ✅ |
 | Live H.264 streaming + remote input over WS | ✅ (`Client.Stream`) | ✅ (`/api/stream`) | probe only |
+| AX agent loop (snapshot/find/ref/tap/fill/wait/assert) | ✅ (`Client.Session`) | host composes | host composes |
+| Screenshot bytes (no temp file) | ✅ (`Client.ScreenshotBytes`) | host composes | — |
+| iOS IDB app lifecycle (list/launch/terminate/install/uninstall) | ✅ (`Client.ListApps`, `IDB*`) | host composes | — |
 
 Platforms: iOS (macOS only, via `xcrun simctl` + pinned `idb_companion`),
 Android (macOS + Linux, via `adb`/`emulator` + pinned `scrcpy-server`).
+
+The SDK is transport-free: consumers compose the Go API into CLI commands,
+HTTP routes, MCP tools, or their own agent runtime. sim-go itself does not
+impose any wire protocol or tool schema.
 
 ---
 
@@ -134,6 +143,22 @@ _ = c.OpenURL(ctx, platform, id, "https://example.com")
 iOS unsupported buttons (`back`, `menu`, `volume-*`, `app-switcher`) return
 an explicit unsupported error — never guessed.
 
+
+### Act through the accessibility tree (agents)
+
+For agent loops, use `Client.Session` instead of raw coordinates. It reads a
+compact AX tree, mints versioned refs (`@eN`), and verifies through AX, with no
+screenshot in the observation path:
+
+```go
+s, err := c.Session(ctx, "android", "emulator-5554")
+obs, err := s.Snapshot(ctx)
+fmt.Print(obs.Text(200))
+res, err := s.Tap(ctx, simgo.Ref(obs.Nodes[0].Ref), simgo.ActionOptions{Settle: true})
+_, err = s.Wait(ctx, "text=Welcome", 10*time.Second)
+```
+
+Full API, ref-lifetime rules and platform backends: Section 11.
 ### Slim / restore / normalize
 
 ```go
@@ -190,6 +215,85 @@ fetch one and call it directly:
 ```go
 d, err := c.Driver("android")   // "ios"|"android" or an error
 ```
+
+### Agent control (accessibility tree)
+
+The AX loop is a separate stateful surface. Create a `Session` per booted device;
+it owns one ref frame and generation counter. See Section 11 for the full workflow.
+
+```go
+func (c *Client) Session(ctx context.Context, platform, id string) (*Session, error)
+func (c *Client) Capabilities(platform string) (Capability, bool)
+
+type Session struct { /* opaque */ }
+func (s *Session) Snapshot(ctx context.Context) (*Observation, error)
+func (s *Session) Find(ctx context.Context, selector string) (*Observation, error)
+func (s *Session) Tap(ctx context.Context, t Target, opts ActionOptions) (*ActionResult, error)
+func (s *Session) Fill(ctx context.Context, t Target, text string, opts ActionOptions) (*ActionResult, error)
+func (s *Session) Press(ctx context.Context, button string, opts ActionOptions) (*ActionResult, error)
+func (s *Session) Wait(ctx context.Context, selector string, timeout time.Duration) (*Observation, error)
+func (s *Session) Assert(ctx context.Context, selector string) error
+func (s *Session) Current() *Observation
+
+type Observation struct {
+    Generation int64
+    Quality    AXQuality // AXFull | AXSparse | AXUnavailable
+    Nodes      []AXNode
+    Warning    string
+}
+func (o *Observation) Text(limit int) string // compact, interactive-first
+
+type AXNode struct {
+    Ref, Role, Label, Identifier, Value string
+    Enabled, Focused, Targetable bool
+    Bounds AXRect // normalized 0..1
+    Depth int
+}
+
+type Target struct { Ref, Selector string; Point *AXPoint }
+func Ref(v string) Target    // "@e12"; may be pinned "@e12-s42"
+func Select(v string) Target // "id=submit,role=button"
+func At(x, y float64) Target // normalized 0..1
+
+type ActionOptions struct { Settle bool; Timeout time.Duration }
+type ActionResult struct {
+    Applied     bool
+    Generation  int64
+    Diff        *AXDiff
+    Observation *Observation
+}
+type AXDiff struct { Added, Changed []AXNode; Removed []string }
+```
+
+Selector fields: `id`, `text`, `label`, `role`, `ref` (ANDed with commas;
+substring match except exact `ref`). Target preference order: ref → selector → point.
+
+Ref lifetime: a full `Snapshot` activates an all-refs frame; `Find` publishes only
+the returned refs; every action expires the frame before dispatch. See Section 11
+for the typed errors and workflow.
+
+### Screenshot bytes and IDB app lifecycle
+
+```go
+func (c *Client) ScreenshotBytes(ctx context.Context, platform, id string) (data []byte, format string, err error)
+func (c *Client) ListApps(ctx context.Context, platform, id string) ([]InstalledApp, error)
+
+type InstalledApp struct {
+    BundleID string
+    Name     string
+    Running  bool
+    PID      uint64
+}
+
+// iOS-specific, backed by idb_companion instead of simctl:
+func (c *Client) IDBLaunch(ctx context.Context, platform, id, bundle string) (string, error)
+func (c *Client) IDBTerminate(ctx context.Context, platform, id, bundle string) error
+func (c *Client) IDBInstall(ctx context.Context, platform, id, appPath string) error
+func (c *Client) IDBUninstall(ctx context.Context, platform, id, bundle string) error
+```
+
+`ScreenshotBytes` is available on both platforms. `ListApps` and the `IDB*`
+verbs are iOS-only; other platforms return an explicit unsupported error.
 
 ### Device lifecycle
 
@@ -581,7 +685,7 @@ rotation handling, multi-display, or recording.
 
 ---
 
-## 12. Agent control via accessibility tree (SDK-first)
+## 11. Agent control via accessibility tree (SDK-first)
 
 Agents observe and act through the accessibility tree, not screenshots. `sdk.Session` is
 a per-device state machine with versioned refs and explicit ref lifetime. No MCP, JSON-RPC,
@@ -651,7 +755,7 @@ but they are not part of the agent observation loop.
 
 
 
-## 13. Screenshot bytes and app lifecycle (IDB-backed on iOS)
+## 12. Screenshot bytes and app lifecycle (IDB-backed on iOS)
 
 `Client.ScreenshotBytes` returns image bytes directly (no temp file) so a host can
 turn the result into an image content block with its own size policy. The
@@ -677,17 +781,21 @@ IDB exposes many more RPCs (location, permissions, logs, crash logs, files,
 settings, media, recording). They are intentionally not wired yet; add them
 as thin typed wrappers when a host needs them, keeping the SDK transport-free.
 
-## 11. Where things live
+## 13. Where things live
 
 ```
 cmd/sim-go/main.go        CLI (thin consumer of sdk)
 cmd/sim-serve/            browser preview (mux, verb endpoints, embedded page)
 internal/driver/driver.go Driver interface + Device
-sdk/                      the product: Client, Doctor, Normalize, Stream
+sdk/                      the product: Client, Session, Doctor, Normalize, Stream
+sdk/session.go            AX session: refs, frames, settle, Wait/Assert
+sdk/apps_ext.go           ScreenshotBytes, ListApps, IDB app lifecycle
+sdk/capabilities.go       per-platform capability matrix
 sdk/streamws/             websocket handler (gorilla/websocket)
-internal/ios/             simctl driver (darwin only)
-internal/android/         adb/emulator driver
+internal/ax/              shared normalized AX model, selectors, compact render
+internal/ios/             simctl + IDB driver (darwin only; AX, app RPCs)
+internal/android/         adb/emulator driver (AX via uiautomator)
+internal/idb/             IDB companion: HID, video, AX, apps, screenshot
 internal/scrcpy/          Android live video+input (scrcpy-server v2.7)
-internal/idb/             iOS live HID+video (idb_companion v1.1.8, gRPC)
 internal/slim/profile.go  fixed slim sets
 ```
