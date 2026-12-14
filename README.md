@@ -74,6 +74,9 @@ go run ./cmd/sim-serve            # browser preview on :8790
 ```
 
 Env: `ANDROID_HOME`, `SIM_GO_ANDROID_RAM_MB` (default 4096),
+`SIM_GO_ANDROID_COLD` (set to force a cold boot with `-no-snapshot`; default is
+quick boot from the AVD snapshot, ~4x faster after the first boot, but state
+persists between boots),
 `SIM_GO_ANDROID_GPU` (`host` default, or `swiftshader_indirect` where host GL
 starves the video encoder — observed on Intel mac),
 `SIM_GO_SCRCPY_SERVER` (override pinned scrcpy-server binary path),

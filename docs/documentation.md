@@ -312,7 +312,9 @@ func (c *Client) Normalize(ctx context.Context, platform, id string) error
 - `IsBooted` resolves id exactly (UDID, serial, or device name — never the
   `all` alias) and maps iOS `"Booted"` / Android `"device"` to true.
 - `Boot` blocks until the device is ready (iOS `simctl bootstatus -b`,
-  Android `sys.boot_completed`).
+  Android `sys.boot_completed`). Android quick-boots from the AVD snapshot
+  (first boot is cold and saves one; later boots ~4.5s vs ~18s). State persists
+  across boots; set `SIM_GO_ANDROID_COLD=1` for a clean cold boot.
 - `BootWith` = `Boot` + options. `BootOptions{Slim: true}` applies the slim
   profile after boot, so callers (e.g. console) get a slimmed device from one
   call. Zero options == `Boot`. Android accepts an AVD name or serial; the live
@@ -647,6 +649,7 @@ rotation handling, multi-display, or recording.
 |---|---|---|
 | `ANDROID_HOME` | — | Android SDK location (adb, emulator) |
 | `SIM_GO_ANDROID_RAM_MB` | `4096` | emulator RAM |
+| `SIM_GO_ANDROID_COLD` | unset | any value forces Android cold boot (`-no-snapshot`) instead of quick boot |
 | `SIM_GO_ANDROID_GPU` | `host` | set `swiftshader_indirect` where host GL starves the encoder (Intel mac) |
 | `SIM_GO_SCRCPY_SERVER` | pinned v2.7 (cached) | override scrcpy-server binary path |
 | `SIM_GO_IDB_COMPANION` | pinned v1.1.8 (cached) | override idb_companion binary path |

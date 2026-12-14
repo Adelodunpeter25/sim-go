@@ -85,7 +85,11 @@ func (Driver) Boot(ctx context.Context, id string) error {
 	if gpu == "" {
 		gpu = "host"
 	}
-	args := []string{"-avd", id, "-no-boot-anim", "-no-window", "-gpu", gpu, "-memory", ram, "-no-snapshot"}
+	args := []string{"-avd", id, "-no-boot-anim", "-no-window", "-gpu", gpu, "-memory", ram}
+	// Cold boot only on request; otherwise let the emulator quick-boot.
+	if os.Getenv("SIM_GO_ANDROID_COLD") != "" {
+		args = append(args, "-no-snapshot")
+	}
 	logF, _ := os.CreateTemp("", "sim-go-emulator-*.log")
 	cmd := exec.Command(emu, args...)
 	if logF != nil {
@@ -99,7 +103,11 @@ func (Driver) Boot(ctx context.Context, id string) error {
 	deadline := time.Now().Add(4 * time.Minute)
 	lister := Driver{}
 	for time.Now().Before(deadline) {
-		time.Sleep(3 * time.Second)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(1 * time.Second):
+		}
 		// Find the new serial by scanning devices for an emulator that resolves to this AVD.
 		devs, err := lister.List(ctx)
 		if err != nil {

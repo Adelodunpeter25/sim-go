@@ -10,6 +10,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"sync"
 
 	"github.com/Adelodunpeter25/sim-go/internal/android"
 	"github.com/Adelodunpeter25/sim-go/internal/driver"
@@ -61,14 +62,23 @@ func (c *Client) Driver(platform string) (Driver, error) {
 func (c *Client) ListAll(ctx context.Context) ([]Device, error) {
 	var all []Device
 	var errs []error
+	var mu sync.Mutex
+	var wg sync.WaitGroup
 	for _, d := range c.drivers {
-		devs, err := d.List(ctx)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", d.Name(), err))
-			continue
-		}
-		all = append(all, devs...)
+		wg.Add(1)
+		go func(d Driver) {
+			defer wg.Done()
+			devs, err := d.List(ctx)
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", d.Name(), err))
+				return
+			}
+			all = append(all, devs...)
+		}(d)
 	}
+	wg.Wait()
 	sort.Slice(all, func(i, j int) bool {
 		if all[i].Platform != all[j].Platform {
 			return all[i].Platform < all[j].Platform

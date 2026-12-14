@@ -1,12 +1,14 @@
 package android
 
 import (
+	"bytes"
 	"context"
 	"encoding/xml"
 	"fmt"
 	"io"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Adelodunpeter25/sim-go/internal/ax"
@@ -18,15 +20,24 @@ import (
 func (d Driver) Snapshot(ctx context.Context, id string) (ax.Tree, error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
+	type size struct {
+		w, h int
+		err  error
+	}
+	sc := make(chan size, 1)
+	go func() {
+		w, h, err := d.displaySize(ctx, id)
+		sc <- size{w, h, err}
+	}()
 	out, err := adb(ctx, "-s", id, "exec-out", "uiautomator", "dump", "/dev/tty")
 	if err != nil {
 		return ax.Tree{}, fmt.Errorf("uiautomator dump: %w", err)
 	}
-	w, h, err := d.displaySize(ctx, id)
-	if err != nil {
-		return ax.Tree{}, err
+	sz := <-sc
+	if sz.err != nil {
+		return ax.Tree{}, sz.err
 	}
-	return ParseUIAutomator(strings.NewReader(string(out)), w, h)
+	return ParseUIAutomator(bytes.NewReader(out), sz.w, sz.h)
 }
 
 // TapNormalized taps at normalized coordinates in the current display space.
@@ -43,7 +54,35 @@ func (d Driver) DisplaySize(ctx context.Context, id string) (int, int, error) {
 	return d.displaySize(ctx, id)
 }
 
+type cachedSize struct {
+	w, h int
+	at   time.Time
+}
+
+var (
+	sizeMu    sync.Mutex
+	sizeCache = map[string]cachedSize{}
+)
+
+var sizeTTL = 30 * time.Second
+
 func (d Driver) displaySize(ctx context.Context, id string) (int, int, error) {
+	sizeMu.Lock()
+	c, ok := sizeCache[id]
+	sizeMu.Unlock()
+	if ok && time.Since(c.at) < sizeTTL {
+		return c.w, c.h, nil
+	}
+	w, h, err := d.queryDisplaySize(ctx, id)
+	if err == nil {
+		sizeMu.Lock()
+		sizeCache[id] = cachedSize{w, h, time.Now()}
+		sizeMu.Unlock()
+	}
+	return w, h, err
+}
+
+func (d Driver) queryDisplaySize(ctx context.Context, id string) (int, int, error) {
 	out, err := adb(ctx, "-s", id, "shell", "wm", "size")
 	if err != nil {
 		return 0, 0, fmt.Errorf("wm size: %w", err)

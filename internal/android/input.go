@@ -57,9 +57,9 @@ func (Driver) Swipe(ctx context.Context, id string, x1, y1, x2, y2, ms int) erro
 
 func (Driver) Type(ctx context.Context, id, text string) error {
 	// adb input text needs %s for spaces and breaks on special chars.
+	// adb joins args and hands them to the device shell, so quote them.
 	escaped := strings.ReplaceAll(text, " ", "%s")
-	escaped = strings.ReplaceAll(escaped, "'", "")
-	_, err := adb(ctx, "-s", id, "shell", "input", "text", escaped)
+	_, err := adb(ctx, "-s", id, "shell", "input", "text", shQuote(escaped))
 	return err
 }
 
@@ -73,7 +73,7 @@ func (Driver) Key(ctx context.Context, id, code string) error {
 }
 
 func (Driver) OpenURL(ctx context.Context, id, url string) error {
-	_, err := adb(ctx, "-s", id, "shell", "am", "start", "-W", "-a", "android.intent.action.VIEW", "-d", url)
+	_, err := adb(ctx, "-s", id, "shell", "am", "start", "-W", "-a", "android.intent.action.VIEW", "-d", shQuote(url))
 	return err
 }
 
@@ -108,6 +108,11 @@ func ScreenshotBytes(ctx context.Context, id string) ([]byte, error) {
 		return nil, fmt.Errorf("screencap: %w: %s", err, strings.TrimSpace(serr.String()))
 	}
 	return out.Bytes(), nil
+}
+
+// shQuote single-quotes s for the device's /bin/sh.
+func shQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 func itoa(n int) string {
