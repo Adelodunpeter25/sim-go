@@ -255,14 +255,25 @@ func Ref(v string) Target    // "@e12"; may be pinned "@e12-s42"
 func Select(v string) Target // "id=submit,role=button"
 func At(x, y float64) Target // normalized 0..1
 
-type ActionOptions struct { Settle bool; Timeout time.Duration }
+type ActionOptions struct { Settle bool; Timeout time.Duration } // Timeout default 5s
 type ActionResult struct {
     Applied     bool
+    Settled     bool // UI observed stable before Timeout (only with Settle)
     Generation  int64
     Diff        *AXDiff
     Observation *Observation
 }
 type AXDiff struct { Added, Changed []AXNode; Removed []string }
+
+// Gestures and dialogs (all take ActionOptions, return ActionResult, expire the frame)
+type Direction string // Up, Down, Left, Right
+func (s *Session) Scroll(ctx, t Target, dir Direction, amount float64, o ActionOptions) (*ActionResult, error)
+func (s *Session) Swipe(ctx, t Target, dir Direction, o ActionOptions) (*ActionResult, error)
+func (s *Session) LongPress(ctx, t Target, hold time.Duration, o ActionOptions) (*ActionResult, error)
+func (s *Session) Back(ctx, o ActionOptions) (*ActionResult, error)
+func (s *Session) ScrollTo(ctx, selector string, dir Direction, maxScrolls int) (*Observation, error)
+func (s *Session) Alert(ctx) (*AlertInfo, error)                       // detect only
+func (s *Session) HandleAlert(ctx, choice string, o ActionOptions) (*ActionResult, error)
 ```
 
 Selector fields: `id`, `text`, `label`, `role`, `ref` (ANDed with commas;
@@ -722,6 +733,8 @@ _, err = s.Wait(ctx, "text=Welcome", 10*time.Second)
 - `Session.Tap(ctx, Target, ActionOptions) (*ActionResult, error)`
 - `Session.Fill(ctx, Target, text, ActionOptions) (*ActionResult, error)`
 - `Session.Press(ctx, button, ActionOptions) (*ActionResult, error)`
+- `Session.Scroll / Swipe / LongPress / Back / ScrollTo` — gestures, see below.
+- `Session.Alert` / `Session.HandleAlert` — system and permission dialogs, see below.
 - `Session.Wait(ctx, selector, timeout) (*Observation, error)`
 - `Session.Assert(ctx, selector) error`
 - `Observation.Text(limit) string` — compact, interactive-first rendering.
@@ -732,6 +745,50 @@ Preference order: ref → selector → point.
 
 Selectors support `id`, `text`, `label`, `role`, `ref`, ANDed with commas.
 Values are case-insensitive substrings except `ref` (exact).
+
+### Settle and diffs
+
+With `ActionOptions{Settle: true}` an action polls the AX tree every 150 ms until two
+consecutive captures are identical (role, label, id, value, enabled, focused, bounds),
+up to `Timeout` (default 5 s). `ActionResult.Settled` is false if it timed out (for
+example an endless animation); the last capture is still returned and published, so
+act on it with care. The result carries a fresh full frame (`Observation`) and a diff
+against the pre-action observation:
+
+- `Added` — new nodes, with fresh refs.
+- `Changed` — same node (role+label+id, duplicates matched by order) with a different
+  value, enabled or focused state, with fresh refs.
+- `Removed` — `@oldref [role] "label"`. Informational only: old refs are expired.
+
+Use refs from the result directly; snapshot again only if the diff omits what you need.
+
+### Gestures
+
+- `Scroll(t, dir, amount)` — `dir` is the direction content is *revealed*: `Down` shows
+  what is below. The swipe stays inside the target (or the screen minus edge margins, so
+  system gestures are not triggered). `amount` is the fraction of the region to travel
+  (0 = 0.6).
+- `Swipe(t, dir)` — `dir` is the finger direction (`Left` moves the finger left).
+- `LongPress(t, hold)` — same-point press, default 800 ms.
+- `Back` — platform back button (Android; iOS returns the usual unsupported error).
+- `ScrollTo(selector, dir, max)` — scroll until the match is on screen (default 10 scrolls).
+  Stops early when a scroll no longer changes the screen. Returns a fresh full-frame
+  observation, or `ErrTargetNotFound`.
+
+Pass `Target{}` for the whole screen. Every gesture expires the ref frame.
+
+### Alerts and permission dialogs
+
+`Alert` returns `AlertInfo{Title, Buttons}` or `ErrAlertNotFound`. `HandleAlert(choice)`
+taps a button: `AlertAccept`, `AlertDismiss`, or any button label (case-insensitive
+substring). It returns `ErrAlertNotFound` when no dialog is showing and
+`ErrTargetNotFound` when the label matches nothing; nothing is tapped in either case.
+
+- **Android**: framework dialogs recognized by resource id (`button1/2/3`, `alertTitle`,
+  permission-controller `permission_*` buttons).
+- **iOS**: recognized from an `alert`/`sheet`/`dialog` AX container and the buttons inside
+  it. **Not verified on a real simulator**: system alerts live in SpringBoard, and whether
+  the IDB tree exposes them depends on the iOS version.
 
 ### Ref-frame rules
 
@@ -792,6 +849,7 @@ cmd/sim-serve/            browser preview (mux, verb endpoints, embedded page)
 internal/driver/driver.go Driver interface + Device
 sdk/                      the product: Client, Session, Doctor, Normalize, Stream
 sdk/session.go            AX session: refs, frames, settle, Wait/Assert
+sdk/gestures.go           Scroll/Swipe/LongPress/Back/ScrollTo, Alert/HandleAlert
 sdk/apps_ext.go           ScreenshotBytes, ListApps, IDB app lifecycle
 sdk/capabilities.go       per-platform capability matrix
 sdk/streamws/             websocket handler (gorilla/websocket)

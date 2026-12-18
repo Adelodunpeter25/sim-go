@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -87,22 +88,29 @@ func Ref(v string) Target    { return Target{Ref: v} }
 func Select(v string) Target { return Target{Selector: v} }
 func At(x, y float64) Target { return Target{Point: &AXPoint{X: x, Y: y}} }
 
-// ActionOptions tunes an action. Settle=true re-captures AX after dispatch and
-// returns a diff with freshly minted refs.
+// ActionOptions tunes an action. Settle=true waits for the AX tree to stop
+// changing after dispatch (two consecutive identical captures), then returns a
+// diff with freshly minted refs. Timeout bounds the wait (default 5s); on
+// timeout the last capture is returned with Settled=false.
 type ActionOptions struct {
 	Settle  bool
 	Timeout time.Duration
 }
 
 // ActionResult is what an action returns. Applied is true when dispatch happened.
+// Settled is true only when the UI was observed stable before the timeout.
 type ActionResult struct {
 	Applied     bool         `json:"applied"`
+	Settled     bool         `json:"settled,omitempty"`
 	Generation  int64        `json:"generation,omitempty"`
 	Diff        *AXDiff      `json:"diff,omitempty"`
 	Observation *Observation `json:"observation,omitempty"`
 }
 
-// AXDiff is the compact settled change set.
+// AXDiff is the compact settled change set. Added holds nodes that are new,
+// Changed holds nodes present before whose value/state changed (both with
+// fresh refs). Removed describes vanished nodes as `@old [role] "label"`; the
+// old ref is informational only, since it is no longer valid.
 type AXDiff struct {
 	Added   []AXNode `json:"added,omitempty"`
 	Changed []AXNode `json:"changed,omitempty"`
@@ -367,52 +375,129 @@ func (s *Session) Press(ctx context.Context, button string, opts ActionOptions) 
 	return s.afterAction(ctx, true, opts)
 }
 
-// afterAction re-captures AX when Settle is requested and computes a diff.
+var (
+	settleInterval = 150 * time.Millisecond
+	settleDefault  = 5 * time.Second
+)
+
+// treeSig fingerprints what an agent can observe, so two equal signatures mean
+// the UI stopped changing.
+func treeSig(nodes []ax.Node) string {
+	var b strings.Builder
+	for _, n := range nodes {
+		fmt.Fprintf(&b, "%s|%s|%s|%s|%t|%t|%.3f,%.3f,%.3f,%.3f\n", n.Role, n.Label, n.Identifier, n.Value,
+			n.Enabled, n.Focused, n.Bounds.X, n.Bounds.Y, n.Bounds.W, n.Bounds.H)
+	}
+	return b.String()
+}
+
+// settleTree polls until two consecutive captures match or the timeout hits.
+// It always returns at least one capture; settled reports stability.
+func (s *Session) settleTree(ctx context.Context, timeout time.Duration) (ax.Tree, bool, error) {
+	if timeout <= 0 {
+		timeout = settleDefault
+	}
+	deadline := time.Now().Add(timeout)
+	var prev string
+	havePrev := false
+	var tree ax.Tree
+	var lastErr error
+	for {
+		s.mu.Lock()
+		t, err := s.snapshotLocked(ctx)
+		s.mu.Unlock()
+		switch {
+		case err != nil:
+			// Transient capture failures (e.g. uiautomator "could not get idle
+			// state" mid-animation) mean the UI is not stable yet: keep polling.
+			lastErr = err
+			havePrev = false
+		case t.Quality == ax.QualityUnavailable && len(t.Nodes) == 0:
+			lastErr = ErrAXUnavailable
+			havePrev = false
+		default:
+			tree, lastErr = t, nil
+			sig := treeSig(t.Nodes)
+			if havePrev && sig == prev {
+				return tree, true, nil
+			}
+			prev, havePrev = sig, true
+		}
+		if !time.Now().Add(settleInterval).Before(deadline) {
+			if len(tree.Nodes) == 0 && lastErr != nil {
+				return ax.Tree{}, false, lastErr
+			}
+			return tree, false, nil
+		}
+		select {
+		case <-ctx.Done():
+			return tree, false, ctx.Err()
+		case <-time.After(settleInterval):
+		}
+	}
+}
+
+// afterAction waits for the UI to settle when requested and computes a diff.
 func (s *Session) afterAction(ctx context.Context, applied bool, opts ActionOptions) (*ActionResult, error) {
 	res := &ActionResult{Applied: applied}
 	if !opts.Settle {
 		return res, nil
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	tree, err := s.snapshotLocked(ctx)
+	tree, settled, err := s.settleTree(ctx, opts.Timeout)
 	if err != nil {
 		return res, err
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	oldNodes := []ax.Node(nil)
 	if s.last != nil {
 		oldNodes = s.last.Nodes
 	}
-	// Compute the diff against the pre-action observation BEFORE publishing
-	// new refs, then publish and attach the new generation to the result.
-	d := diffAX(oldNodes, tree.Nodes)
 	obs, err := s.publishLocked(tree, nil)
 	if err != nil {
 		return res, err
 	}
+	res.Settled = settled
 	res.Generation = obs.Generation
-	res.Diff = d
+	res.Diff = diffAX(oldNodes, obs.Nodes)
 	res.Observation = obs
 	return res, nil
 }
 
+func nodeKeys(nodes []ax.Node) []string {
+	seen := map[string]int{}
+	keys := make([]string, len(nodes))
+	for i, n := range nodes {
+		k := n.Role + "|" + n.Label + "|" + n.Identifier
+		keys[i] = fmt.Sprintf("%s#%d", k, seen[k])
+		seen[k]++
+	}
+	return keys
+}
+
+// diffAX matches nodes by role|label|id plus occurrence ordinal, so duplicate
+// controls are tracked separately. newNodes carry the freshly minted refs.
 func diffAX(old, newNodes []ax.Node) *AXDiff {
 	d := &AXDiff{}
-	key := func(n ax.Node) string { return n.Role + "|" + n.Label + "|" + n.Identifier }
+	oldKeys, newKeys := nodeKeys(old), nodeKeys(newNodes)
 	oldMap := make(map[string]ax.Node, len(old))
-	for _, n := range old {
-		oldMap[key(n)] = n
+	for i, n := range old {
+		oldMap[oldKeys[i]] = n
 	}
-	newMap := make(map[string]ax.Node, len(newNodes))
-	for _, n := range newNodes {
-		newMap[key(n)] = n
-		if o, ok := oldMap[key(n)]; !ok || o.Value != n.Value {
+	seen := make(map[string]bool, len(newNodes))
+	for i, n := range newNodes {
+		seen[newKeys[i]] = true
+		o, ok := oldMap[newKeys[i]]
+		switch {
+		case !ok:
 			d.Added = append(d.Added, n)
+		case o.Value != n.Value || o.Enabled != n.Enabled || o.Focused != n.Focused:
+			d.Changed = append(d.Changed, n)
 		}
 	}
-	for k, n := range oldMap {
-		if _, ok := newMap[k]; !ok {
-			d.Removed = append(d.Removed, n.Ref)
+	for i, n := range old {
+		if !seen[oldKeys[i]] {
+			d.Removed = append(d.Removed, strings.TrimSpace(fmt.Sprintf("%s [%s] %q", n.Ref, n.Role, n.Label)))
 		}
 	}
 	return d

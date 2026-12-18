@@ -14,8 +14,24 @@ import (
 // pixels, so multiply by the companion's reported pixels-per-point scale.
 func (d Driver) TapNormalized(ctx context.Context, udid string, x, y float64) error {
 	return withSession(ctx, udid, func(s *idb.Session) error {
-		w, h := s.Points()
+		w, h := pointSize(s)
 		return s.Tap(ctx, x*w, y*h)
+	})
+}
+
+// pointSize is the screen size in HID points (what idb Tap/Swipe consume).
+func pointSize(s *idb.Session) (float64, float64) {
+	if sd := s.Desc.GetTargetDescription().GetScreenDimensions(); sd != nil && sd.WidthPoints > 0 && sd.HeightPoints > 0 {
+		return float64(sd.WidthPoints), float64(sd.HeightPoints)
+	}
+	return 375, 667
+}
+
+// SwipeNormalized swipes between normalized points. idb swipes take points.
+func (d Driver) SwipeNormalized(ctx context.Context, udid string, x1, y1, x2, y2 float64, ms int) error {
+	return withSession(ctx, udid, func(s *idb.Session) error {
+		w, h := pointSize(s)
+		return s.Swipe(ctx, x1*w, y1*h, x2*w, y2*h, float64(ms)/1000)
 	})
 }
 
@@ -168,6 +184,12 @@ func iosRole(role, desc, typ string) string {
 		return "application"
 	case "AXGroup":
 		return "group"
+	case "AXAlert":
+		return "alert"
+	case "AXSheet":
+		return "sheet"
+	case "AXDialog":
+		return "dialog"
 	}
 	if desc != "" {
 		return strings.ToLower(desc)

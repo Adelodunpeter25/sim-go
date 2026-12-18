@@ -17,6 +17,12 @@ type fakeDriver struct {
 	tapErr  error
 	types   int
 	presses int
+	swipes  [][5]float64
+	onSwipe func()
+	// seq, when set, returns successive trees from Snapshot (last repeats).
+	seq     []ax.Tree
+	idx     int
+	lastTap [2]float64
 }
 
 func (f *fakeDriver) Name() string                    { return "fake" }
@@ -24,12 +30,29 @@ func (f *fakeDriver) Available(context.Context) error { return nil }
 func (f *fakeDriver) List(context.Context) ([]driver.Device, error) {
 	return []driver.Device{{Platform: "android", ID: "test", State: "device"}}, nil
 }
-func (f *fakeDriver) Snapshot(context.Context, string) (ax.Tree, error) { return f.tree, nil }
-func (f *fakeDriver) TapNormalized(context.Context, string, float64, float64) error {
+func (f *fakeDriver) Snapshot(context.Context, string) (ax.Tree, error) {
+	if len(f.seq) > 0 {
+		t := f.seq[f.idx]
+		if f.idx < len(f.seq)-1 {
+			f.idx++
+		}
+		return t, nil
+	}
+	return f.tree, nil
+}
+func (f *fakeDriver) TapNormalized(_ context.Context, _ string, x, y float64) error {
+	f.lastTap = [2]float64{x, y}
 	if f.tapErr != nil {
 		return f.tapErr
 	}
 	f.taps++
+	return nil
+}
+func (f *fakeDriver) SwipeNormalized(_ context.Context, _ string, x1, y1, x2, y2 float64, ms int) error {
+	f.swipes = append(f.swipes, [5]float64{x1, y1, x2, y2, float64(ms)})
+	if f.onSwipe != nil {
+		f.onSwipe()
+	}
 	return nil
 }
 func (f *fakeDriver) Type(context.Context, string, string) error            { f.types++; return nil }

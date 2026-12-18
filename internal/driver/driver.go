@@ -74,4 +74,7 @@ type Driver interface {
 	// TapNormalized taps at normalized 0..1 coordinates. Each driver converts
 	// to its native input space (device pixels on Android, video pixels on iOS).
 	TapNormalized(ctx context.Context, id string, x, y float64) error
+	// SwipeNormalized swipes between normalized 0..1 points over ms milliseconds.
+	// Identical start and end points produce a long press of that duration.
+	SwipeNormalized(ctx context.Context, id string, x1, y1, x2, y2 float64, ms int) error
 }

@@ -37,6 +37,10 @@ func (d Driver) Snapshot(ctx context.Context, id string) (ax.Tree, error) {
 	if sz.err != nil {
 		return ax.Tree{}, sz.err
 	}
+	if !bytes.Contains(out, []byte("<hierarchy")) {
+		// e.g. "ERROR: could not get idle state." while the UI is animating.
+		return ax.Tree{}, fmt.Errorf("uiautomator dump: %s", strings.TrimSpace(string(out)))
+	}
 	return ParseUIAutomator(bytes.NewReader(out), sz.w, sz.h)
 }
 
@@ -47,6 +51,16 @@ func (d Driver) TapNormalized(ctx context.Context, id string, x, y float64) erro
 		return err
 	}
 	return d.Tap(ctx, id, int(x*float64(w)+0.5), int(y*float64(h)+0.5))
+}
+
+// SwipeNormalized swipes between normalized points in device pixels.
+func (d Driver) SwipeNormalized(ctx context.Context, id string, x1, y1, x2, y2 float64, ms int) error {
+	w, h, err := d.DisplaySize(ctx, id)
+	if err != nil {
+		return err
+	}
+	px := func(v float64, n int) int { return int(v*float64(n) + 0.5) }
+	return d.Swipe(ctx, id, px(x1, w), px(y1, h), px(x2, w), px(y2, h), ms)
 }
 
 // DisplaySize returns the device screen size in pixels.
