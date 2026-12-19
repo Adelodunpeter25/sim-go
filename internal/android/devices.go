@@ -3,13 +3,59 @@ package android
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"time"
 
 	"github.com/Adelodunpeter25/sim-go/internal/driver"
 )
+
+// defaultBootTimeout bounds an Android boot when the caller's ctx has no
+// deadline (see resolveBootTimeout).
+const defaultBootTimeout = 10 * time.Minute
+
+// logTailBytes caps how much emulator output is embedded in a boot error.
+const logTailBytes = 4096
+
+// resolveGPU picks the emulator GPU mode. An explicit SIM_GO_ANDROID_GPU
+// always wins. Otherwise Linux defaults to software rendering: this driver
+// launches headless (-no-window), and -gpu host GL init commonly fails on
+// Linux VMs/CI — even when DISPLAY points at a dummy Xvfb (:99 here) with no
+// real GL (“Failed to get EGL display. Could not start renderer”). Set
+// SIM_GO_ANDROID_GPU=host on a Linux workstation with a real GPU.
+func resolveGPU(goos, envGPU string) string {
+	if envGPU != "" {
+		return envGPU
+	}
+	if goos == "linux" {
+		return "swiftshader_indirect"
+	}
+	return "host"
+}
+
+// resolveBootTimeout picks the boot deadline. SIM_GO_ANDROID_BOOT_TIMEOUT
+// (a Go duration such as "5m") wins; next the caller's own deadline, if
+// any; otherwise defaultBootTimeout. This replaces the old hardcoded inner
+// 4 minutes that fired regardless of the caller's budget.
+func resolveBootTimeout(env string, callerRemaining time.Duration, hasDeadline bool) (time.Duration, error) {
+	if strings.TrimSpace(env) != "" {
+		d, err := time.ParseDuration(strings.TrimSpace(env))
+		if err != nil {
+			return 0, fmt.Errorf("SIM_GO_ANDROID_BOOT_TIMEOUT=%q: %w", env, err)
+		}
+		if d <= 0 {
+			return 0, fmt.Errorf("SIM_GO_ANDROID_BOOT_TIMEOUT=%q: must be positive", env)
+		}
+		return d, nil
+	}
+	if hasDeadline {
+		return callerRemaining, nil
+	}
+	return defaultBootTimeout, nil
+}
 
 // List returns connected devices (adb devices) plus known AVDs
 // (emulator -list-avds) that are not currently booted.
@@ -27,12 +73,18 @@ func (Driver) List(ctx context.Context) ([]driver.Device, error) {
 		serial, state := f[0], f[1]
 		name := serial
 		if strings.HasPrefix(serial, "emulator-") {
-			if avd, err := adb(ctx, "-s", serial, "emu", "avd", "name"); err == nil {
+			// Bound this: against an offline/half-booted device it can
+			// otherwise block for a long time and starve callers (the boot
+			// poll used to need a fast List). On timeout the serial is the
+			// name — callers treat it as an unnamed emulator.
+			nameCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+			if avd, err := adb(nameCtx, "-s", serial, "emu", "avd", "name"); err == nil {
 				if n := strings.TrimSpace(string(avd)); n != "" {
 					// adb shell appends \r; strip it so names compare equal.
 					name = strings.TrimSpace(strings.SplitN(n, "\n", 2)[0])
 				}
 			}
+			cancel()
 		}
 		devs = append(devs, driver.Device{Platform: "android", ID: serial, Name: name, State: state})
 	}
@@ -62,13 +114,26 @@ func (Driver) List(ctx context.Context) ([]driver.Device, error) {
 	return devs, nil
 }
 
-// Boot starts an AVD by name headless with sensible defaults:
-// -no-boot-anim -gpu host -memory 4096, then waits for boot_completed.
+// Boot starts an AVD by name headless, then waits for boot_completed.
 // Pass the AVD name (ID with State "avd") or an already-connected serial
 // (no-op: returns nil if `adb -s <id> shell getprop sys.boot_completed` is 1).
+//
+// The emulator process is watched: if it exits before boot completes (bad
+// GPU/GL init, no acceleration, AVD lock held by a stale instance, …) Boot
+// fails immediately with the exit status and the tail of the emulator log
+// instead of burning the whole deadline and reporting a generic timeout.
+// A timeout/cancelled context kills and reaps the process so it cannot
+// orphan and lock-poison the next boot. On success the process is left
+// running by design (the caller shuts it down via Shutdown), detached from
+// the log file. The deadline comes from SIM_GO_ANDROID_BOOT_TIMEOUT, the
+// caller's ctx, or 10m by default.
 func (Driver) Boot(ctx context.Context, id string) error {
 	if completed(ctx, id) {
 		return nil
+	}
+	timeout, err := bootTimeoutFrom(ctx)
+	if err != nil {
+		return err
 	}
 	emu := EmulatorBin()
 	if emu == "" {
@@ -78,58 +143,189 @@ func (Driver) Boot(ctx context.Context, id string) error {
 	if ram == "" {
 		ram = "4096"
 	}
-	// GPU mode override: -gpu host is fast but breaks the hardware frame path
-	// (and with it screenrecord/scrcpy) on some hosts; swiftshader_indirect
-	// is the software fallback.
-	gpu := os.Getenv("SIM_GO_ANDROID_GPU")
-	if gpu == "" {
-		gpu = "host"
-	}
-	args := []string{"-avd", id, "-no-boot-anim", "-no-window", "-gpu", gpu, "-memory", ram}
+	gpu := resolveGPU(runtime.GOOS, os.Getenv("SIM_GO_ANDROID_GPU"))
+	args := []string{"-avd", id, "-no-boot-anim", "-no-window", "-no-audio", "-no-metrics", "-gpu", gpu, "-memory", ram}
 	// Cold boot only on request; otherwise let the emulator quick-boot.
 	if os.Getenv("SIM_GO_ANDROID_COLD") != "" {
 		args = append(args, "-no-snapshot")
 	}
 	logF, _ := os.CreateTemp("", "sim-go-emulator-*.log")
+	logPath := ""
+	if logF != nil {
+		logPath = logF.Name()
+	}
 	cmd := exec.Command(emu, args...)
 	if logF != nil {
 		cmd.Stdout = logF
 		cmd.Stderr = logF
 	}
 	if err := cmd.Start(); err != nil {
+		if logF != nil {
+			_ = logF.Close()
+		}
 		return fmt.Errorf("start emulator: %w", err)
 	}
-	// Don't wait on the process; poll for boot.
-	deadline := time.Now().Add(4 * time.Minute)
-	lister := Driver{}
-	for time.Now().Before(deadline) {
+	// Watch the process: an early exit is the common failure (GL init,
+	// accel, lock, snapshot) and must surface in ~seconds, not at deadline.
+	waitCh := make(chan error, 1)
+	go func() { waitCh <- cmd.Wait() }()
+
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	ticker := time.NewTicker(1 * time.Second)
+	defer ticker.Stop()
+	avdNames := map[string]string{} // serial -> AVD name, resolved once each
+
+	fail := func(format string, args ...any) error {
+		killAndWait(cmd, waitCh)
+		if logF != nil {
+			_ = logF.Close()
+		}
+		args = append(args, logPath, logTail(logPath))
+		return fmt.Errorf(format+"; emulator log: %s; tail:\n%s", args...)
+	}
+
+	for {
 		select {
+		case werr := <-waitCh:
+			if logF != nil {
+				_ = logF.Close()
+			}
+			return fmt.Errorf("emulator %s exited before boot completed: %v; emulator log: %s; tail:\n%s", id, werr, logPath, logTail(logPath))
 		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(1 * time.Second):
+			return fail("boot of %s aborted: %w; killed emulator process", id, ctx.Err())
+		case <-timer.C:
+			return fail("timed out after %s waiting for emulator %s to boot; killed emulator process", timeout, id)
+		case <-ticker.C:
 		}
-		// Find the new serial by scanning devices for an emulator that resolves to this AVD.
-		devs, err := lister.List(ctx)
-		if err != nil {
-			continue
-		}
-		for _, d := range devs {
-			if d.Name == id && strings.HasPrefix(d.ID, "emulator-") && completed(ctx, d.ID) {
-				return nil
+		// Fast poll: plain "adb devices" (no emulator -list-avds per tick).
+		serials := emulatorSerials(ctx)
+		for _, serial := range serials {
+			if nameForSerial(ctx, serial, avdNames) == id && completedIn(ctx, serial, 5*time.Second) {
+				return detachedSuccess(logF)
 			}
 		}
 		// Fallback: any fresh emulator device that just completed boot.
-		for _, d := range devs {
-			if strings.HasPrefix(d.ID, "emulator-") && d.State == "device" && completed(ctx, d.ID) {
-				return nil
+		for _, serial := range serials {
+			if completedIn(ctx, serial, 5*time.Second) {
+				return detachedSuccess(logF)
 			}
 		}
 	}
-	return fmt.Errorf("timed out waiting for emulator %s to boot", id)
+}
+
+// detachedSuccess leaves the emulator running (by design — Shutdown owns its
+// lifecycle) and closes our copy of the log FD; the child keeps its dup and
+// keeps writing. The cmd.Wait goroutine stays alive until the emulator
+// eventually exits, then simply reaps it.
+func detachedSuccess(logF *os.File) error {
+	if logF != nil {
+		_ = logF.Close()
+	}
+	return nil
+}
+
+// killAndWait terminates the emulator and reaps it. Interrupt first so the
+// emulator can save its snapshot/shut down cleanly; escalate to Kill if it
+// does not exit promptly. No-op if the process already exited (waitCh drained).
+func killAndWait(cmd *exec.Cmd, waitCh <-chan error) {
+	if cmd.Process == nil {
+		return
+	}
+	_ = cmd.Process.Signal(os.Interrupt)
+	select {
+	case <-waitCh:
+		return
+	case <-time.After(5 * time.Second):
+	}
+	_ = cmd.Process.Kill()
+	<-waitCh
+}
+
+// bootTimeoutFrom resolves the boot deadline for ctx (see resolveBootTimeout).
+func bootTimeoutFrom(ctx context.Context) (time.Duration, error) {
+	remaining, hasDeadline := time.Duration(0), false
+	if dl, ok := ctx.Deadline(); ok {
+		remaining, hasDeadline = time.Until(dl), true
+	}
+	return resolveBootTimeout(os.Getenv("SIM_GO_ANDROID_BOOT_TIMEOUT"), remaining, hasDeadline)
+}
+
+// emulatorSerials returns serials of adb devices in state "device" that look
+// like emulators. Cheap (one adb call) so the boot poll can tick at ~1s.
+func emulatorSerials(ctx context.Context) []string {
+	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	out, err := adb(cctx, "devices")
+	if err != nil {
+		return nil
+	}
+	var serials []string
+	for _, line := range strings.Split(string(out), "\n")[1:] {
+		f := strings.Fields(line)
+		if len(f) >= 2 && f[1] == "device" && strings.HasPrefix(f[0], "emulator-") {
+			serials = append(serials, f[0])
+		}
+	}
+	return serials
+}
+
+// nameForSerial resolves (once, then cached) a serial to its AVD name.
+func nameForSerial(ctx context.Context, serial string, cache map[string]string) string {
+	if n, ok := cache[serial]; ok {
+		return n
+	}
+	nameCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	name := serial
+	if avd, err := adb(nameCtx, "-s", serial, "emu", "avd", "name"); err == nil {
+		if n := strings.TrimSpace(strings.SplitN(strings.TrimSpace(string(avd)), "\n", 2)[0]); n != "" {
+			name = n
+		}
+	}
+	cache[serial] = name
+	return name
+}
+
+// logTail reads the last ~logTailBytes of the emulator log. Best-effort:
+// any failure yields a short placeholder rather than masking the real error.
+func logTail(path string) string {
+	if path == "" {
+		return "(no log captured)"
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return fmt.Sprintf("(log %s unreadable: %v)", path, err)
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return "(log stat failed)"
+	}
+	start := int64(0)
+	if fi.Size() > logTailBytes {
+		start = fi.Size() - logTailBytes
+	}
+	if _, err := f.Seek(start, io.SeekStart); err != nil {
+		return "(log seek failed)"
+	}
+	b, err := io.ReadAll(io.LimitReader(f, logTailBytes))
+	if err != nil && len(b) == 0 {
+		return "(log read failed)"
+	}
+	tail := strings.TrimSpace(string(b))
+	if tail == "" {
+		return "(log empty)"
+	}
+	return tail
 }
 
 func completed(ctx context.Context, serial string) bool {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	return completedIn(ctx, serial, 10*time.Second)
+}
+
+func completedIn(ctx context.Context, serial string, within time.Duration) bool {
+	ctx, cancel := context.WithTimeout(ctx, within)
 	defer cancel()
 	out, err := adb(ctx, "-s", serial, "shell", "getprop", "sys.boot_completed")
 	if err != nil {

@@ -58,10 +58,13 @@ usage:
 env:
   ANDROID_HOME             Android SDK location (adb/emulator discovery)
   SIM_GO_ANDROID_RAM_MB    guest RAM for boot android (default 4096)
-  SIM_GO_ANDROID_GPU       emulator GPU: host (default, fast) or swiftshader_indirect
-                           (software; needed where host GL starves the video
-                           encoder — observed on Intel mac, screenrecord/scrcpy
-                           get zero frames with -gpu host)
+  SIM_GO_ANDROID_GPU       emulator GPU: host (default on macOS) or
+                           swiftshader_indirect (default on Linux — host GL
+                           fails headless; also needed where host GL starves
+                           the video encoder, e.g. Intel mac)
+  SIM_GO_ANDROID_BOOT_TIMEOUT
+                           Android boot deadline as a Go duration (e.g. 5m;
+                           default: caller ctx, else 10m)
   SIM_GO_SCRCPY_SERVER     override path to scrcpy-server binary (default:
                            pinned v2.7 auto-downloaded once from GitHub
                            releases, cached; no scrcpy install needed)
