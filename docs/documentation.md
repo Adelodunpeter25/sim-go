@@ -311,6 +311,7 @@ verbs are iOS-only; other platforms return an explicit unsupported error.
 ```go
 func (c *Client) ListAll(ctx context.Context) ([]Device, error)
 func (c *Client) IsBooted(ctx context.Context, platform, id string) (bool, error)
+func (c *Client) ResolveID(ctx context.Context, platform, id string) (string, error)
 func (c *Client) Boot(ctx context.Context, platform, id string) error
 func (c *Client) BootWith(ctx context.Context, platform, id string, opts BootOptions) error
 func (c *Client) Shutdown(ctx context.Context, platform, id string) error
@@ -322,6 +323,13 @@ func (c *Client) Normalize(ctx context.Context, platform, id string) error
 - `ListAll` merges ios+android, sorted by platform then name.
 - `IsBooted` resolves id exactly (UDID, serial, or device name — never the
   `all` alias) and maps iOS `"Booted"` / Android `"device"` to true.
+- `ResolveID` canonicalizes any accepted id (Android AVD name such as
+  `Pixel_5_API_35` or live serial `emulator-5554`; iOS name or UDID) to the
+  live canonical ID drivers expect. Exact ID wins; only booted devices
+  resolve. `Session`, `Launch`, `OpenURL`, `Slim`, and `Restore` canonicalize
+  internally, so the name you booted by keeps working after boot. Launching
+  or opening a URL into a slim-disabled package fails with typed
+  `ErrPackageDisabled` (match with `errors.Is`); call `Restore` to re-enable.
 - `Boot` blocks until the device is ready (iOS `simctl bootstatus -b`,
   Android `sys.boot_completed`). Android quick-boots from the AVD snapshot
   (first boot is cold and saves one; later boots ~4.5s vs ~18s). State persists

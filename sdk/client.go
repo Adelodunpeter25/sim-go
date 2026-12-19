@@ -8,6 +8,7 @@ package sdk
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"sync"
@@ -91,6 +92,42 @@ func (c *Client) ListAll(ctx context.Context) ([]Device, error) {
 	return all, nil
 }
 
+// ErrPackageDisabled reports that an Android package is disabled (typically
+// by Slim's fixed profile). Hosts match with errors.Is and should offer
+// Restore (or a reboot without slim) instead of surfacing a raw adb/monkey dump.
+var ErrPackageDisabled = errors.New("package disabled")
+
+// ResolveID maps any accepted device identifier — serial/UDID or AVD/simulator
+// name — to the canonical live ID the drivers' verbs expect (Android:
+// emulator-XXXX serial; iOS: UDID). Exact ID wins over name; only booted
+// devices resolve. Unknown or shutdown devices error. This is the single
+// identity rule SDK Session/Launch/Slim/Restore use, so booting by AVD name
+// ("Pixel_5_API_35") and then acting by that same name works without first
+// learning the emulator-XXXX serial.
+func (c *Client) ResolveID(ctx context.Context, platform, id string) (string, error) {
+	d, err := c.Driver(platform)
+	if err != nil {
+		return "", err
+	}
+	devs, err := d.List(ctx)
+	if err != nil {
+		return "", err
+	}
+	// Exact ID first (serial/UDID), then name (AVD name).
+	for _, wantName := range []bool{false, true} {
+		for _, dev := range devs {
+			matched := dev.Name == id
+			if !wantName {
+				matched = dev.ID == id
+			}
+			if matched && (dev.State == "Booted" || dev.State == "device") {
+				return dev.ID, nil
+			}
+		}
+	}
+	return "", fmt.Errorf("no booted %s device %q", platform, id)
+}
+
 // IsBooted resolves the device exactly (never aliases) and reports boot state.
 func (c *Client) IsBooted(ctx context.Context, platform, id string) (bool, error) {
 	d, err := c.Driver(platform)
@@ -155,20 +192,18 @@ func (c *Client) BootWith(ctx context.Context, platform, id string, opts BootOpt
 // bootedID maps a user-supplied id (UDID, serial, or AVD/device name) to the
 // ID of the live booted device the drivers' verbs expect.
 func (c *Client) bootedID(ctx context.Context, platform, id string) (string, error) {
-	d, err := c.Driver(platform)
-	if err != nil {
-		return "", err
+	return c.ResolveID(ctx, platform, id)
+}
+
+// canonicalID resolves id to its live canonical ID when booted; if resolution
+// fails (unknown/shutdown device) it returns id unchanged so the driver
+// produces its own precise error. Used by pass-through verbs whose drivers
+// need a serial (adb -s) but whose callers may pass an AVD name.
+func (c *Client) canonicalID(ctx context.Context, platform, id string) string {
+	if resolved, err := c.ResolveID(ctx, platform, id); err == nil {
+		return resolved
 	}
-	devs, err := d.List(ctx)
-	if err != nil {
-		return "", err
-	}
-	for _, dev := range devs {
-		if (dev.ID == id || dev.Name == id) && (dev.State == "Booted" || dev.State == "device") {
-			return dev.ID, nil
-		}
-	}
-	return "", fmt.Errorf("no booted %s device %q", platform, id)
+	return id
 }
 
 func (c *Client) Shutdown(ctx context.Context, platform, id string) error {
@@ -184,7 +219,7 @@ func (c *Client) Slim(ctx context.Context, platform, id string) error {
 	if err != nil {
 		return err
 	}
-	return d.Slim(ctx, id)
+	return d.Slim(ctx, c.canonicalID(ctx, platform, id))
 }
 
 func (c *Client) Restore(ctx context.Context, platform, id string) error {
@@ -192,7 +227,7 @@ func (c *Client) Restore(ctx context.Context, platform, id string) error {
 	if err != nil {
 		return err
 	}
-	return d.Restore(ctx, id)
+	return d.Restore(ctx, c.canonicalID(ctx, platform, id))
 }
 
 func (c *Client) Launch(ctx context.Context, platform, id, app string) (string, error) {
@@ -200,7 +235,11 @@ func (c *Client) Launch(ctx context.Context, platform, id, app string) (string, 
 	if err != nil {
 		return "", err
 	}
-	return d.Launch(ctx, id, app)
+	out, err := d.Launch(ctx, c.canonicalID(ctx, platform, id), app)
+	if err != nil && errors.Is(err, android.ErrPackageDisabled) {
+		return "", fmt.Errorf("%w: %s (slim-disabled; call Restore or reboot without slim)", ErrPackageDisabled, app)
+	}
+	return out, err
 }
 
 func (c *Client) Terminate(ctx context.Context, platform, id, app string) error {
@@ -297,7 +336,11 @@ func (c *Client) OpenURL(ctx context.Context, platform, id, url string) error {
 	if err != nil {
 		return err
 	}
-	return d.OpenURL(ctx, id, url)
+	err = d.OpenURL(ctx, c.canonicalID(ctx, platform, id), url)
+	if err != nil && errors.Is(err, android.ErrPackageDisabled) {
+		return fmt.Errorf("%w: handling %s (browser/package slim-disabled; call Restore or reboot without slim): %w", ErrPackageDisabled, url, err)
+	}
+	return err
 }
 
 func (c *Client) Screenshot(ctx context.Context, platform, id, outPath string) error {

@@ -73,6 +73,12 @@ func (Driver) Key(ctx context.Context, id, code string) error {
 }
 
 func (Driver) OpenURL(ctx context.Context, id, url string) error {
+	// VIEW intents resolve to the default browser (Chrome on AOSP images),
+	// which Slim disables. Fail with the typed disabled error instead of a
+	// bare am-start dump when the browser package is disabled.
+	if packageDisabled(ctx, id, "com.android.chrome") {
+		return fmt.Errorf("%w: com.android.chrome is disabled (slim-disabled; call Restore or reboot without slim)", ErrPackageDisabled)
+	}
 	_, err := adb(ctx, "-s", id, "shell", "am", "start", "-W", "-a", "android.intent.action.VIEW", "-d", shQuote(url))
 	return err
 }

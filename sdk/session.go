@@ -124,15 +124,22 @@ func (c *Client) Session(ctx context.Context, platform, id string) (*Session, er
 	if err != nil {
 		return nil, err
 	}
-	booted, err := c.IsBooted(ctx, platform, id)
+	// Canonicalize: callers may pass an AVD name (Pixel_5_API_35) or the
+	// live serial (emulator-5554); drivers need the serial (adb -s).
+	canonical, err := c.ResolveID(ctx, platform, id)
 	if err != nil {
+		// Preserve IsBooted's precise not-booted vs unknown distinction.
+		booted, berr := c.IsBooted(ctx, platform, id)
+		if berr != nil {
+			return nil, berr
+		}
+		if !booted {
+			return nil, fmt.Errorf("%s device %q is not booted", platform, id)
+		}
 		return nil, err
 	}
-	if !booted {
-		return nil, fmt.Errorf("%s device %q is not booted", platform, id)
-	}
 	_ = d
-	return &Session{client: c, platform: platform, id: id}, nil
+	return &Session{client: c, platform: platform, id: canonical}, nil
 }
 
 // Snapshot captures a fresh AX tree and activates a full ref frame. Every ref
