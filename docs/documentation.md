@@ -760,6 +760,24 @@ Preference order: ref → selector → point.
 Selectors support `id`, `text`, `label`, `role`, `ref`, ANDed with commas.
 Values are case-insensitive substrings except `ref` (exact).
 
+### Fill, launch options and logs
+
+`Session.Fill` **replaces** the field's contents. With `Settle`, `ActionResult.Fill.Status`
+is `verified`, `reformatted` (same letters and digits), `mismatch`, or `unverified`
+(masked, not found, or a cleared field showing its hint). It is a report, not an error.
+
+```go
+c.LaunchWith(ctx, "android", id, pkg, sdk.LaunchOptions{Extras: map[string]any{"server": url}})
+c.LaunchWith(ctx, "android", id, pkg, sdk.LaunchOptions{Fresh: true}) // wipes app data
+c.Logs(ctx, "android", id, sdk.LogOptions{App: pkg, CrashesOnly: true, Since: time.Minute})
+```
+
+Logs default to the last 5 minutes and 200 lines. On iOS, extras become `-key value`
+launch arguments and `Fresh` is rejected.
+
+Direct `Snapshot`/`Find` calls try three times. If an emulator that this process booted
+crashes, later errors include the exit status and emulator log tail.
+
 ### Settle and diffs
 
 With `ActionOptions{Settle: true}` an action polls the AX tree every 150 ms until two

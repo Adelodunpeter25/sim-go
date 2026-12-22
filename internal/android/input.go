@@ -58,8 +58,43 @@ func (Driver) Swipe(ctx context.Context, id string, x1, y1, x2, y2, ms int) erro
 func (Driver) Type(ctx context.Context, id, text string) error {
 	// adb input text needs %s for spaces and breaks on special chars.
 	// adb joins args and hands them to the device shell, so quote them.
-	escaped := strings.ReplaceAll(text, " ", "%s")
-	_, err := adb(ctx, "-s", id, "shell", "input", "text", shQuote(escaped))
+	for _, chunk := range typeChunks(text) {
+		escaped := strings.ReplaceAll(chunk, " ", "%s")
+		if _, err := adb(ctx, "-s", id, "shell", "input", "text", shQuote(escaped)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// typeChunks splits text between "%" and "s": input text reads a literal "%s"
+// as a space, and offers no way to escape it.
+func typeChunks(text string) []string {
+	parts := strings.Split(text, "%s")
+	for i := range parts {
+		if i > 0 {
+			parts[i] = "s" + parts[i]
+		}
+		if i < len(parts)-1 {
+			parts[i] += "%"
+		}
+	}
+	return parts
+}
+
+// ClearText selects all and deletes. "input keycombination" needs Android 12+;
+// older devices move to the end and delete length characters.
+func (Driver) ClearText(ctx context.Context, id string, length int) error {
+	out, err := adb(ctx, "-s", id, "shell", "input", "keycombination", "KEYCODE_CTRL_LEFT", "KEYCODE_A")
+	if err == nil && !strings.Contains(string(out), "Unknown command") && !strings.Contains(string(out), "Error") {
+		_, err = adb(ctx, "-s", id, "shell", "input", "keyevent", "KEYCODE_DEL")
+		return err
+	}
+	args := []string{"-s", id, "shell", "input", "keyevent", "KEYCODE_MOVE_END"}
+	for range length {
+		args = append(args, "KEYCODE_DEL")
+	}
+	_, err = adb(ctx, args...)
 	return err
 }
 

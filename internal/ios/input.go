@@ -42,6 +42,11 @@ func (Driver) Type(ctx context.Context, udid, text string) error {
 	return withSession(ctx, udid, func(s *idb.Session) error { return s.Text(ctx, text) })
 }
 
+// ClearText sends Cmd+A then Backspace over HID.
+func (Driver) ClearText(ctx context.Context, udid string, _ int) error {
+	return withSession(ctx, udid, func(s *idb.Session) error { return s.ClearText(ctx) })
+}
+
 // keyNames lets Key accept the Android KEYCODE_* names the CLI documents.
 var keyNames = map[string]int{
 	"KEYCODE_HOME": 3, "KEYCODE_BACK": 4, "KEYCODE_ESCAPE": 4,

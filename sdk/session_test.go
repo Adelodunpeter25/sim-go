@@ -55,6 +55,7 @@ func (f *fakeDriver) SwipeNormalized(_ context.Context, _ string, x1, y1, x2, y2
 	}
 	return nil
 }
+func (f *fakeDriver) ClearText(context.Context, string, int) error          { return nil }
 func (f *fakeDriver) Type(context.Context, string, string) error            { f.types++; return nil }
 func (f *fakeDriver) Press(context.Context, string, string) error           { f.presses++; return nil }
 func (f *fakeDriver) DisplaySize(context.Context, string) (int, int, error) { return 1080, 1920, nil }

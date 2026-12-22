@@ -125,6 +125,9 @@ func (c *Client) ResolveID(ctx context.Context, platform, id string) (string, er
 			}
 		}
 	}
+	if died := android.ExitError(id); platform == "android" && died != nil {
+		return "", fmt.Errorf("no booted %s device %q: %w", platform, id, died)
+	}
 	return "", fmt.Errorf("no booted %s device %q", platform, id)
 }
 
@@ -321,6 +324,14 @@ func (c *Client) Type(ctx context.Context, platform, id, text string) error {
 		return err
 	}
 	return d.Type(ctx, id, text)
+}
+
+func (c *Client) ClearText(ctx context.Context, platform, id string, length int) error {
+	d, err := c.Driver(platform)
+	if err != nil {
+		return err
+	}
+	return d.ClearText(ctx, id, length)
 }
 
 func (c *Client) Key(ctx context.Context, platform, id, code string) error {

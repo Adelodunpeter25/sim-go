@@ -125,6 +125,7 @@ func ParseIDBAccessibility(raw string) (ax.Tree, error) {
 			Identifier: e.UniqueID,
 			Value:      e.Value,
 			Enabled:    e.Enabled,
+			Password:   strings.Contains(strings.ToLower(e.RoleDesc), "secure"),
 			Targetable: isIOSTargetable(e),
 		}
 		if vw > 0 && vh > 0 {

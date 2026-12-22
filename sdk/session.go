@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Adelodunpeter25/sim-go/internal/android"
 	"github.com/Adelodunpeter25/sim-go/internal/ax"
 )
 
@@ -105,6 +106,7 @@ type ActionResult struct {
 	Generation  int64        `json:"generation,omitempty"`
 	Diff        *AXDiff      `json:"diff,omitempty"`
 	Observation *Observation `json:"observation,omitempty"`
+	Fill        *FillCheck   `json:"fill,omitempty"`
 }
 
 // AXDiff is the compact settled change set. Added holds nodes that are new,
@@ -134,6 +136,9 @@ func (c *Client) Session(ctx context.Context, platform, id string) (*Session, er
 			return nil, berr
 		}
 		if !booted {
+			if died := android.ExitError(id); platform == "android" && died != nil {
+				return nil, fmt.Errorf("%s device %q is not booted: %w", platform, id, died)
+			}
 			return nil, fmt.Errorf("%s device %q is not booted", platform, id)
 		}
 		return nil, err
@@ -147,7 +152,7 @@ func (c *Client) Session(ctx context.Context, platform, id string) (*Session, er
 func (s *Session) Snapshot(ctx context.Context) (*Observation, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	tree, err := s.snapshotLocked(ctx)
+	tree, err := s.snapshotRetryLocked(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -167,7 +172,7 @@ func (s *Session) Find(ctx context.Context, selText string) (*Observation, error
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	tree, err := s.snapshotLocked(ctx)
+	tree, err := s.snapshotRetryLocked(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -183,6 +188,27 @@ func (s *Session) Find(ctx context.Context, selText string) (*Observation, error
 	}
 	tree.Nodes = matches
 	return s.publishLocked(tree, nil)
+}
+
+// snapshotAttempts bounds direct captures: uiautomator routinely fails with
+// "could not get idle state" while the UI animates.
+const snapshotAttempts = 3
+
+func (s *Session) snapshotRetryLocked(ctx context.Context) (tree ax.Tree, err error) {
+	for attempt := 1; ; attempt++ {
+		tree, err = s.snapshotLocked(ctx)
+		if err == nil {
+			return tree, nil
+		}
+		if attempt == snapshotAttempts {
+			return tree, fmt.Errorf("%w (failed %d times; take a screenshot instead)", err, attempt)
+		}
+		select {
+		case <-ctx.Done():
+			return tree, err
+		case <-time.After(time.Duration(attempt) * settleInterval):
+		}
+	}
 }
 
 func (s *Session) snapshotLocked(ctx context.Context) (ax.Tree, error) {
@@ -350,8 +376,9 @@ func (s *Session) Tap(ctx context.Context, t Target, opts ActionOptions) (*Actio
 	return s.afterAction(ctx, true, opts)
 }
 
-// Fill taps a target then types text. It expires the frame once, before the
-// first side effect.
+// Fill taps a target and replaces its contents with text. It expires the frame
+// once, before the first side effect. With Settle set, ActionResult.Fill
+// reports what the field shows afterwards.
 func (s *Session) Fill(ctx context.Context, t Target, text string, opts ActionOptions) (*ActionResult, error) {
 	s.mu.Lock()
 	n, err := s.resolveTarget(t)
@@ -359,16 +386,32 @@ func (s *Session) Fill(ctx context.Context, t Target, text string, opts ActionOp
 		s.mu.Unlock()
 		return nil, err
 	}
+	// A point target carries no text, so take it from the node under it.
+	current := n
+	if t.Point != nil && s.last != nil {
+		if f, ok := findField(s.last.Nodes, n); ok {
+			current = f
+		}
+	}
 	s.expireFrame()
 	s.mu.Unlock()
 
 	if err := s.dispatchTap(ctx, n); err != nil {
 		return &ActionResult{Applied: false}, err
 	}
-	if err := s.client.Type(ctx, s.platform, s.id, text); err != nil {
-		return &ActionResult{Applied: true}, err
+	if err := s.client.ClearText(ctx, s.platform, s.id, fieldLength(current)); err != nil {
+		return &ActionResult{Applied: true}, fmt.Errorf("clear field: %w", err)
 	}
-	return s.afterAction(ctx, true, opts)
+	if text != "" {
+		if err := s.client.Type(ctx, s.platform, s.id, text); err != nil {
+			return &ActionResult{Applied: true}, err
+		}
+	}
+	res, err := s.afterAction(ctx, true, opts)
+	if err == nil && res.Observation != nil {
+		res.Fill = checkFill(s.platform, res.Observation.Nodes, n, text)
+	}
+	return res, err
 }
 
 // Press sends a hardware/soft button. It expires the frame at dispatch.

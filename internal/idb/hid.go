@@ -136,6 +136,18 @@ func (s *Session) Text(ctx context.Context, text string) error {
 	return err
 }
 
+// ClearText selects all with Cmd+A and deletes the selection.
+func (s *Session) ClearText(ctx context.Context) error {
+	const keyA, leftCommand = 4, 227
+	events := []*gen.HIDEvent{
+		keyEvent(leftCommand, gen.HIDEvent_DOWN),
+		keyEvent(keyA, gen.HIDEvent_DOWN),
+		keyEvent(keyA, gen.HIDEvent_UP),
+		keyEvent(leftCommand, gen.HIDEvent_UP),
+	}
+	return s.SendEvents(ctx, append(events, KeyEvents(HIDKeyBackspace)...)...)
+}
+
 // TouchStream is one finger held down over a single HID stream. idb has no
 // move event: repeating DOWN at a new point while the finger is pressed
 // drags it (verified against a live simulator), and UP lifts it.

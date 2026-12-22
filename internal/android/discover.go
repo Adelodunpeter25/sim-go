@@ -69,7 +69,7 @@ func isExec(p string) bool {
 func adb(ctx context.Context, args ...string) ([]byte, error) {
 	out, err := exec.CommandContext(ctx, adbPath(), args...).CombinedOutput()
 	if err != nil {
-		return out, fmt.Errorf("adb %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
+		return out, explainExit(args, fmt.Errorf("adb %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out))))
 	}
 	return out, nil
 }

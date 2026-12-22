@@ -199,15 +199,11 @@ func (Driver) Boot(ctx context.Context, id string) error {
 		case <-ticker.C:
 		}
 		// Fast poll: plain "adb devices" (no emulator -list-avds per tick).
-		serials := emulatorSerials(ctx)
-		for _, serial := range serials {
+		// Only the requested AVD counts: another emulator may already be up.
+		for _, serial := range emulatorSerials(ctx) {
 			if nameForSerial(ctx, serial, avdNames) == id && completedIn(ctx, serial, 5*time.Second) {
-				return detachedSuccess(logF)
-			}
-		}
-		// Fallback: any fresh emulator device that just completed boot.
-		for _, serial := range serials {
-			if completedIn(ctx, serial, 5*time.Second) {
+				forgetExit(id, serial)
+				watchExit(id, serial, logPath, waitCh)
 				return detachedSuccess(logF)
 			}
 		}
@@ -281,9 +277,9 @@ func nameForSerial(ctx context.Context, serial string, cache map[string]string) 
 	if avd, err := adb(nameCtx, "-s", serial, "emu", "avd", "name"); err == nil {
 		if n := strings.TrimSpace(strings.SplitN(strings.TrimSpace(string(avd)), "\n", 2)[0]); n != "" {
 			name = n
+			cache[serial] = name
 		}
 	}
-	cache[serial] = name
 	return name
 }
 

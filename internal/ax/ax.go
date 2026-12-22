@@ -43,6 +43,7 @@ type Node struct {
 	Value      string `json:"value,omitempty"`
 	Enabled    bool   `json:"enabled,omitempty"`
 	Focused    bool   `json:"focused,omitempty"`
+	Password   bool   `json:"password,omitempty"` // value is masked on screen
 	Targetable bool   `json:"targetable,omitempty"`
 	Bounds     Rect   `json:"bounds,omitempty"`
 	Depth      int    `json:"depth,omitempty"`

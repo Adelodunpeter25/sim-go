@@ -223,6 +223,7 @@ func normalizeAndroid(e uiElement, depth, w, h int) (ax.Node, error) {
 		Value:      e.ContentDesc,
 		Enabled:    e.Enabled != "false",
 		Focused:    e.Focused == "true",
+		Password:   e.Password == "true",
 		Targetable: e.Clickable == "true" || e.Focusable == "true" || e.Checkable == "true" || e.Scrollable == "true",
 		Depth:      depth,
 	}

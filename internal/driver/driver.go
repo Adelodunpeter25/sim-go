@@ -33,6 +33,10 @@ type Driver interface {
 	// Launch starts an app (iOS bundle ID, Android package) and returns
 	// the process/pid line reported by the platform tool.
 	Launch(ctx context.Context, id, app string) (string, error)
+	// LaunchWith is Launch with extras and an optional data wipe.
+	LaunchWith(ctx context.Context, id, app string, opts LaunchOptions) (string, error)
+	// Logs returns recent device log lines, oldest first.
+	Logs(ctx context.Context, id string, opts LogOptions) (string, error)
 	// Terminate stops an app.
 	Terminate(ctx context.Context, id, app string) error
 	// Install sideloads an app package (.app dir for ios, .apk for android).
@@ -63,6 +67,9 @@ type Driver interface {
 	Swipe(ctx context.Context, id string, x1, y1, x2, y2, ms int) error
 	Type(ctx context.Context, id, text string) error
 	Key(ctx context.Context, id, code string) error
+	// ClearText empties the focused text field. length is the number of
+	// characters it currently shows, used where select-all is unavailable.
+	ClearText(ctx context.Context, id string, length int) error
 	OpenURL(ctx context.Context, id, url string) error
 	Screenshot(ctx context.Context, id, outPath string) error
 
