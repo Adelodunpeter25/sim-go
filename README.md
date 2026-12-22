@@ -12,6 +12,16 @@ Importable SDK + thin CLI. The core is stdlib only; `internal/idb` adds
 grpc+protobuf (pinned companion protocol, no Python/Node at runtime) and
 `sdk/streamws` adds gorilla/websocket:
 
+The SDK goes further than the CLI:
+
+- **Agent control** (`Client.Session`): accessibility-tree snapshots with refs,
+  taps, gestures, dialogs, and a `Fill` that replaces a field and reads it back.
+- **Logs** (`Client.Logs`): filtered by app, time window, or crashes only.
+- **Launch options** (`Client.LaunchWith`): Android intent extras / iOS launch
+  arguments, plus an opt-in fresh start that wipes app data (Android only).
+
+The CLI:
+
 ```
 sim-go list [-platform ios|android]
 sim-go doctor [-json]
@@ -100,11 +110,13 @@ internal/driver/driver.go Driver interface + Device
 sdk/                      the product: Client, Doctor, Normalize, Stream
                           (stream.go hub, stream_scrcpy.go, stream_idb.go
                           iOS backend + NAL assembler)
+sdk/session.go            agent control; gestures.go, fill.go, launch.go (options + logs)
 sdk/streamws/             websocket handler for sdk.Stream (gorilla/websocket,
                           the only dep outside internal/idb)
 internal/slim/profile.go  fixed slim sets (from simslim categories + avdslim-style list)
-internal/ios/              simctl driver: ios.go, devices.go, apps.go, slim.go, input.go (darwin only)
-internal/android/          adb/emulator driver: android.go, discover.go, devices.go, apps.go, slim.go, input.go
+internal/ios/              simctl driver: ios.go, devices.go, apps.go, slim.go, input.go, ax.go, logs.go (darwin only)
+internal/android/          adb/emulator driver: android.go, discover.go, devices.go, apps.go, slim.go, input.go,
+                          ax.go, launch.go, logs.go, exit.go (crash reports)
 internal/scrcpy/          live Android video+input: scrcpy.go, session.go, video.go, control.go
 internal/idb/             live iOS HID+video: idb.go, session.go, hid.go,
                           video.go, keyboard.go, proto/ (pinned v1.1.8),

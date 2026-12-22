@@ -29,6 +29,8 @@ It covers:
 | Boot / shutdown / slim / restore / normalize | ✅ | ✅ | ✅ |
 | Launch / terminate / install / uninstall / installed? | ✅ | ✅ | ✅ |
 | Tap / swipe / type / key / press / open-url | ✅ | ✅ | ✅ |
+| Device logs (`Client.Logs`) | ✅ | host composes | — |
+| Launch with extras / fresh start (`Client.LaunchWith`) | ✅ (fresh: Android only) | host composes | — |
 | Screenshot | ✅ | ✅ (file path) | ✅ |
 | Live H.264 streaming + remote input over WS | ✅ (`Client.Stream`) | ✅ (`/api/stream`) | probe only |
 | AX agent loop (snapshot/find/ref/tap/fill/wait/assert) | ✅ (`Client.Session`) | host composes | host composes |
@@ -209,7 +211,8 @@ func (c *Client) Close() error  // tear down pooled idb companions; defer it
 `Driver` is the per-platform toolchain interface
 (`Name, Available, List, Boot, Shutdown, Slim, Restore, Launch, Terminate,
 Install, Uninstall, IsInstalled, Press, SetAppearance, Appearance, Normalize, Tap, Swipe,
-Type, Key, OpenURL, Screenshot`). You normally don't touch it — but you can
+Type, Key, ClearText, OpenURL, Screenshot, LaunchWith, Logs, Snapshot, DisplaySize,
+TapNormalized, SwipeNormalized`). You normally don't touch it — but you can
 fetch one and call it directly:
 
 ```go
@@ -246,6 +249,7 @@ func (o *Observation) Text(limit int) string // compact, interactive-first
 type AXNode struct {
     Ref, Role, Label, Identifier, Value string
     Enabled, Focused, Targetable bool
+    Password bool  // value is masked on screen
     Bounds AXRect // normalized 0..1
     Depth int
 }
@@ -262,6 +266,11 @@ type ActionResult struct {
     Generation  int64
     Diff        *AXDiff
     Observation *Observation
+    Fill        *FillCheck  // Fill with Settle only
+}
+type FillCheck struct {
+    Status FillStatus // FillVerified | FillReformatted | FillMismatch | FillUnverified
+    Got    string     // field contents; never set for masked fields
 }
 type AXDiff struct { Added, Changed []AXNode; Removed []string }
 
@@ -352,6 +361,8 @@ func (c *Client) Normalize(ctx context.Context, platform, id string) error
 
 ```go
 func (c *Client) Launch(ctx context.Context, platform, id, app string) (string, error)
+func (c *Client) LaunchWith(ctx context.Context, platform, id, app string, opts LaunchOptions) (string, error)
+func (c *Client) Logs(ctx context.Context, platform, id string, opts LogOptions) (string, error)
 func (c *Client) Terminate(ctx context.Context, platform, id, app string) error
 func (c *Client) Install(ctx context.Context, platform, id, appPath string) error
 func (c *Client) Uninstall(ctx context.Context, platform, id, app string) error
@@ -362,12 +373,44 @@ func (c *Client) IsInstalled(ctx context.Context, platform, id, app string) (boo
 directory (iOS) or `.apk` file (Android). `Launch` returns the platform
 tool's stdout line (pid etc.).
 
+```go
+type LaunchOptions struct {
+    Extras map[string]any // string, bool or number values
+    Fresh  bool           // DESTRUCTIVE: wipes the app's data first
+}
+type LogOptions struct {
+    App         string        // package or bundle ID; empty = whole device
+    Since       time.Duration // default 5m
+    Lines       int           // newest lines kept, default 200
+    CrashesOnly bool
+}
+```
+
+`LaunchWith`:
+
+- **Android**: extras become intent extras (`--es`, `--ez`, `--ei`, `--el`, `--ef`
+  by value type). With extras or `Fresh`, a running instance is stopped first.
+  The activity is resolved before `Fresh` wipes anything.
+- **iOS**: extras become `-key value` launch arguments (read them through
+  `UserDefaults`). `Fresh` returns an error.
+
+`Logs` returns text, oldest line first:
+
+- **Android**: logcat. `App` filters by the package's uid and must be installed.
+  `CrashesOnly` reads the crash buffer (Java and native crashes) and, with `App`,
+  keeps reports naming that package.
+- **iOS**: the simulator's unified log. `App` matches the process name (last part
+  of the bundle ID) or subsystem; `CrashesOnly` keeps fault messages, which is
+  narrower than a crash report.
+- A small `Lines` limit can cut the exception message off the top of a long trace.
+
 ### Input / device verbs
 
 ```go
 func (c *Client) Tap(ctx context.Context, platform, id string, x, y int) error
 func (c *Client) Swipe(ctx context.Context, platform, id string, x1, y1, x2, y2, ms int) error
 func (c *Client) Type(ctx context.Context, platform, id, text string) error
+func (c *Client) ClearText(ctx context.Context, platform, id string, length int) error
 func (c *Client) Key(ctx context.Context, platform, id, code string) error
 func (c *Client) Press(ctx context.Context, platform, id, button string) error
 func (c *Client) SetAppearance(ctx context.Context, platform, id, mode string) error
@@ -377,6 +420,8 @@ func (c *Client) Screenshot(ctx context.Context, platform, id, outPath string) e
 ```
 
 - iOS coordinates are points; Android coordinates are pixels — each driver maps.
+- `Type` inserts at the cursor. `ClearText` empties the focused field: select-all
+  and delete, or on Android before 12, `length` backspaces from the end.
 - `Key` accepts an Android `KEYCODE_*` name/number; on iOS only `3, 4, 66, 67`
   are honored, others error.
 - `Press` button: `home|back|lock|power|volume-up|volume-down|menu|app-switcher`
@@ -760,23 +805,25 @@ Preference order: ref → selector → point.
 Selectors support `id`, `text`, `label`, `role`, `ref`, ANDed with commas.
 Values are case-insensitive substrings except `ref` (exact).
 
-### Fill, launch options and logs
+### Fill
 
-`Session.Fill` **replaces** the field's contents. With `Settle`, `ActionResult.Fill.Status`
-is `verified`, `reformatted` (same letters and digits), `mismatch`, or `unverified`
-(masked, not found, or a cleared field showing its hint). It is a report, not an error.
+`Session.Fill` taps the target and **replaces** the field's contents; an empty
+string clears it. With `Settle`, it reads the field back into `ActionResult.Fill`:
 
-```go
-c.LaunchWith(ctx, "android", id, pkg, sdk.LaunchOptions{Extras: map[string]any{"server": url}})
-c.LaunchWith(ctx, "android", id, pkg, sdk.LaunchOptions{Fresh: true}) // wipes app data
-c.Logs(ctx, "android", id, sdk.LogOptions{App: pkg, CrashesOnly: true, Since: time.Minute})
-```
+| Status | Meaning |
+|---|---|
+| `verified` | the field shows exactly the text |
+| `reformatted` | same letters and digits, different punctuation or case (e.g. a phone number) |
+| `mismatch` | the field shows something else |
+| `unverified` | masked, not found, or a cleared field still showing text (usually its hint) |
 
-Logs default to the last 5 minutes and 200 lines. On iOS, extras become `-key value`
-launch arguments and `Fresh` is rejected.
+It is a report, not an error: apps may legitimately rewrite input.
 
-Direct `Snapshot`/`Find` calls try three times. If an emulator that this process booted
-crashes, later errors include the exit status and emulator log tail.
+### Retries and dead emulators
+
+`Snapshot` and `Find` try the capture three times before failing. If an emulator
+that this process booted crashes afterwards, later errors include its exit status
+and the tail of its log.
 
 ### Settle and diffs
 
@@ -869,8 +916,8 @@ Why these are separate from `Session`: screenshots are evidence (not AX
 observation), and app lifecycle is device management (no refs or settle).
 Both compose over the same `Client` so any host can expose them as tools.
 
-IDB exposes many more RPCs (location, permissions, logs, crash logs, files,
-settings, media, recording). They are intentionally not wired yet; add them
+IDB exposes many more RPCs (location, permissions, crash logs, files,
+settings, media, recording; `Client.Logs` uses `simctl` instead). They are intentionally not wired yet; add them
 as thin typed wrappers when a host needs them, keeping the SDK transport-free.
 
 ## 13. Where things live
@@ -882,6 +929,8 @@ internal/driver/driver.go Driver interface + Device
 sdk/                      the product: Client, Session, Doctor, Normalize, Stream
 sdk/session.go            AX session: refs, frames, settle, Wait/Assert
 sdk/gestures.go           Scroll/Swipe/LongPress/Back/ScrollTo, Alert/HandleAlert
+sdk/fill.go               Fill read-back check
+sdk/launch.go             LaunchWith, Logs
 sdk/apps_ext.go           ScreenshotBytes, ListApps, IDB app lifecycle
 sdk/capabilities.go       per-platform capability matrix
 sdk/streamws/             websocket handler (gorilla/websocket)
