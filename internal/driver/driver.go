@@ -24,6 +24,10 @@ type Driver interface {
 	Available(ctx context.Context) error
 	List(ctx context.Context) ([]Device, error)
 	Boot(ctx context.Context, id string) error
+	// BootEnv boots with per-call environment overrides applied on top of
+	// the process environment (BootOptions.Env, filtered by the caller).
+	// Drivers that cannot use them ignore env entirely.
+	BootEnv(ctx context.Context, id string, env map[string]string) error
 	Shutdown(ctx context.Context, id string) error
 	// Slim disables background bloat (fixed profile, see internal/slim).
 	Slim(ctx context.Context, id string) error

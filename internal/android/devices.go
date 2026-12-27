@@ -163,11 +163,25 @@ func (Driver) List(ctx context.Context) ([]driver.Device, error) {
 // running by design (the caller shuts it down via Shutdown), detached from
 // the log file. The deadline comes from SIM_GO_ANDROID_BOOT_TIMEOUT, the
 // caller's ctx, or 10m by default.
-func (Driver) Boot(ctx context.Context, id string) error {
+func (d Driver) Boot(ctx context.Context, id string) error {
+	return d.boot(ctx, id, nil)
+}
+
+func (d Driver) BootEnv(ctx context.Context, id string, env map[string]string) error {
+	return d.boot(ctx, id, env)
+}
+
+func (d Driver) boot(ctx context.Context, id string, env map[string]string) error {
+	lookup := func(key string) string {
+		if v, ok := env[key]; ok {
+			return v
+		}
+		return os.Getenv(key)
+	}
 	if completed(ctx, id) {
 		return nil
 	}
-	timeout, err := bootTimeoutFrom(ctx)
+	timeout, err := bootTimeoutFrom(ctx, lookup)
 	if err != nil {
 		return err
 	}
@@ -175,14 +189,14 @@ func (Driver) Boot(ctx context.Context, id string) error {
 	if emu == "" {
 		return fmt.Errorf("emulator not found (install Android SDK emulator or set ANDROID_HOME)")
 	}
-	ram := os.Getenv("SIM_GO_ANDROID_RAM_MB")
+	ram := lookup("SIM_GO_ANDROID_RAM_MB")
 	if ram == "" {
 		ram = "4096"
 	}
-	gpu := resolveGPU(runtime.GOOS, os.Getenv("SIM_GO_ANDROID_GPU"), runtime.GOOS == "linux" && hasLavapipe(emu))
+	gpu := resolveGPU(runtime.GOOS, lookup("SIM_GO_ANDROID_GPU"), runtime.GOOS == "linux" && hasLavapipe(emu))
 	args := []string{"-avd", id, "-no-boot-anim", "-no-window", "-no-audio", "-no-metrics", "-gpu", gpu, "-memory", ram}
 	// Cold boot only on request; otherwise let the emulator quick-boot.
-	if os.Getenv("SIM_GO_ANDROID_COLD") != "" {
+	if lookup("SIM_GO_ANDROID_COLD") != "" {
 		args = append(args, "-no-snapshot")
 	}
 	logF, _ := os.CreateTemp("", "sim-go-emulator-*.log")
@@ -275,12 +289,12 @@ func killAndWait(cmd *exec.Cmd, waitCh <-chan error) {
 }
 
 // bootTimeoutFrom resolves the boot deadline for ctx (see resolveBootTimeout).
-func bootTimeoutFrom(ctx context.Context) (time.Duration, error) {
+func bootTimeoutFrom(ctx context.Context, lookup func(string) string) (time.Duration, error) {
 	remaining, hasDeadline := time.Duration(0), false
 	if dl, ok := ctx.Deadline(); ok {
 		remaining, hasDeadline = time.Until(dl), true
 	}
-	return resolveBootTimeout(os.Getenv("SIM_GO_ANDROID_BOOT_TIMEOUT"), remaining, hasDeadline)
+	return resolveBootTimeout(lookup("SIM_GO_ANDROID_BOOT_TIMEOUT"), remaining, hasDeadline)
 }
 
 // emulatorSerials returns serials of adb devices in state "device" that look

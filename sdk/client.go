@@ -157,9 +157,17 @@ func (c *Client) IsBooted(ctx context.Context, platform, id string) (bool, error
 // Thin pass-throughs so callers live in sdk and never import drivers.
 
 func (c *Client) Boot(ctx context.Context, platform, id string) error {
+	return c.boot(ctx, platform, id, nil)
+}
+
+// boot routes Env to BootEnv when overrides are present, else Boot.
+func (c *Client) boot(ctx context.Context, platform, id string, env map[string]string) error {
 	d, err := c.Driver(platform)
 	if err != nil {
 		return err
+	}
+	if len(env) > 0 {
+		return d.BootEnv(ctx, id, env)
 	}
 	return d.Boot(ctx, id)
 }
@@ -170,13 +178,17 @@ type BootOptions struct {
 	// booting. If slim fails the device is left running and the error is
 	// returned wrapped, so callers can tell boot succeeded.
 	Slim bool
+	// Env holds per-boot environment overrides applied on top of the
+	// process environment for this boot only (e.g. SIM_GO_ANDROID_GPU).
+	// Filtering is the caller's job; empty means Boot behaves as before.
+	Env map[string]string
 }
 
 // BootWith boots a device (blocking until it is ready, as Boot does) and then
 // applies opts. Android accepts an AVD name or serial; the live serial is
 // resolved after boot because slim needs it.
 func (c *Client) BootWith(ctx context.Context, platform, id string, opts BootOptions) error {
-	if err := c.Boot(ctx, platform, id); err != nil {
+	if err := c.boot(ctx, platform, id, opts.Env); err != nil {
 		return err
 	}
 	if !opts.Slim {

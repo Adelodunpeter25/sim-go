@@ -53,7 +53,11 @@ func runtimeVersion(rt string) string {
 	return strings.ReplaceAll(rt[i+len("iOS-"):], "-", ".")
 }
 
-func (Driver) Boot(ctx context.Context, udid string) error {
+func (d Driver) Boot(ctx context.Context, udid string) error {
+	return d.BootEnv(ctx, udid, nil)
+}
+
+func (d Driver) BootEnv(ctx context.Context, udid string, _ map[string]string) error {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, "xcrun", "simctl", "boot", udid).CombinedOutput()
