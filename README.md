@@ -42,7 +42,7 @@ sim-go screenshot <platform> <id> <out.png>
   Input verbs (`tap`, `swipe`, `type`, `key`, `press`) go through a pooled
   idb_companion (HID), not `simctl`, which has no input support. The
   companion is started on first use and closed 30 s after the last one.
-- Android (`internal/android`): `adb devices/shell input/screencap`, `emulator -avd -no-boot-anim -no-window -no-audio -no-metrics -gpu <mode> -memory 4096` (`host` on macOS, `swiftshader_indirect` on Linux by default). mac + Linux.
+- Android (`internal/android`): `adb devices/shell input/screencap`, `emulator -avd -no-boot-anim -no-window -no-audio -no-metrics -gpu <mode> -memory 4096` (`host` on macOS; on Linux `lavapipe` when the emulator supports it, else `swiftshader_indirect`). mac + Linux.
 - Live Android video+input (`internal/scrcpy`): pinned scrcpy-server v2.7
   (auto-fetched once, cached; Apache-2.0 Genymobile) pushed to the device and
   spoken to over an adb tunnel — H.264 in, touch/key/text control out. No
@@ -87,8 +87,8 @@ Env: `ANDROID_HOME`, `SIM_GO_ANDROID_RAM_MB` (default 4096),
 `SIM_GO_ANDROID_COLD` (set to force a cold boot with `-no-snapshot`; default is
 quick boot from the AVD snapshot, ~4x faster after the first boot, but state
 persists between boots),
-`SIM_GO_ANDROID_GPU` (`host` on macOS, `swiftshader_indirect` on Linux by
-default — `host` GL init fails on most headless Linux VMs, even with a dummy
+`SIM_GO_ANDROID_GPU` (`host` on macOS, `lavapipe` on Linux when the
+emulator lists it in `-help-gpu`, else `swiftshader_indirect` — `host` GL init fails on most headless Linux VMs, even with a dummy
 Xvfb DISPLAY; or `swiftshader_indirect` where host GL starves the video
 encoder — observed on Intel mac),
 `SIM_GO_ANDROID_BOOT_TIMEOUT` (Go duration such as `5m`, boot deadline when
@@ -138,7 +138,7 @@ reference/simfleet        entropyconquers/simfleet clone (study only, MIT) + scr
 - Android video needs working on-device encoding: `-gpu host` starves the
   encoder on Intel mac (screenrecord/scrcpy get zero frames); boot with
   `SIM_GO_ANDROID_GPU=swiftshader_indirect` there. On Linux the default is
-  already `swiftshader_indirect` (headless `-gpu host` GL init fails on most
+  already a software mode (`lavapipe`, else `swiftshader_indirect`) (headless `-gpu host` GL init fails on most
   VMs); set `SIM_GO_ANDROID_GPU=host` only on a workstation with a real GPU.
 - iOS slim is live-session (`disable` + `bootout`, simslim `--no-reboot` path): persists across reboots on iOS 18.5+, session-only below.
 - No server/dashboard/lanes/Metro (simfleet scope) — CLI + library only per v1 decision.

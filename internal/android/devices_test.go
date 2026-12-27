@@ -9,17 +9,32 @@ import (
 )
 
 func TestResolveGPU(t *testing.T) {
-	for _, tc := range []struct{ goos, env, want string }{
-		{"linux", "", "swiftshader_indirect"}, // headless -no-window; host GL fails on VMs/Xvfb
-		{"linux", "host", "host"},             // explicit override wins
-		{"linux", "swiftshader_indirect", "swiftshader_indirect"},
-		{"darwin", "", "host"}, // mac default unchanged
-		{"darwin", "swiftshader_indirect", "swiftshader_indirect"},
-		{"windows", "", "host"},
+	for _, tc := range []struct {
+		goos, env string
+		lavapipe  bool
+		want      string
+	}{
+		{"linux", "", true, "lavapipe"},              // preferred when the emulator has it
+		{"linux", "", false, "swiftshader_indirect"}, // older emulators reject lavapipe
+		{"linux", "host", true, "host"},              // explicit override wins
+		{"linux", "swiftshader_indirect", true, "swiftshader_indirect"},
+		{"darwin", "", true, "host"}, // mac default unchanged
+		{"darwin", "swiftshader_indirect", false, "swiftshader_indirect"},
+		{"windows", "", false, "host"},
 	} {
-		if got := resolveGPU(tc.goos, tc.env); got != tc.want {
-			t.Errorf("resolveGPU(%q, %q) = %q, want %q", tc.goos, tc.env, got, tc.want)
+		if got := resolveGPU(tc.goos, tc.env, tc.lavapipe); got != tc.want {
+			t.Errorf("resolveGPU(%q, %q, %v) = %q, want %q", tc.goos, tc.env, tc.lavapipe, got, tc.want)
 		}
+	}
+}
+
+func TestLavapipeListed(t *testing.T) {
+	help := "     swiftshader          -> Use SwiftShader\n     lavapipe             -> Use Lavapipe software renderer\n"
+	if !lavapipeListed(help) {
+		t.Error("want lavapipe listed")
+	}
+	if lavapipeListed("     swiftshader -> x\n  Use lavapipe for something\n") {
+		t.Error("prose mention must not count")
 	}
 }
 

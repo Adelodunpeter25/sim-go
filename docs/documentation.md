@@ -702,7 +702,7 @@ canvas and use non-passive wheel listeners.
 |---|---|---|
 | Connect rejected 404 | device not booted | boot it, then attach |
 | meta arrives, no frames | encoder starved (host GPU path, e.g. Intel mac `-gpu host`) | `SIM_GO_ANDROID_GPU=swiftshader_indirect`; verify with the platform recorder |
-| boot fails fast with emulator log tail | emulator exited early (GL init, no `/dev/kvm` accel, AVD lock held, snapshot) | read the tail in the error / `/tmp/sim-go-emulator-*.log`; fix GPU (`swiftshader_indirect`), kill the stale qemu holding `*.lock`, or cold-boot once with `SIM_GO_ANDROID_COLD=1` |
+| boot fails fast with emulator log tail | emulator exited early (GL init, no `/dev/kvm` accel, AVD lock held, snapshot) | read the tail in the error / `/tmp/sim-go-emulator-*.log`; fix GPU (`lavapipe` or `swiftshader_indirect`), kill the stale qemu holding `*.lock`, or cold-boot once with `SIM_GO_ANDROID_COLD=1` |
 | Frames stop mid-stream | emulator killed / tunnel dropped | re-resolve device, re-attach |
 | Decoder errors | missed description/key frame | send `reset` |
 | Input does nothing | coords outside stream rect | clamp to announced size |
@@ -719,7 +719,7 @@ rotation handling, multi-display, or recording.
 | `ANDROID_HOME` | — | Android SDK location (adb, emulator) |
 | `SIM_GO_ANDROID_RAM_MB` | `4096` | emulator RAM |
 | `SIM_GO_ANDROID_COLD` | unset | any value forces Android cold boot (`-no-snapshot`) instead of quick boot |
-| `SIM_GO_ANDROID_GPU` | `host` (macOS) / `swiftshader_indirect` (Linux) | emulator GPU mode; Linux defaults to software because headless `host` GL init fails on most VMs | 
+| `SIM_GO_ANDROID_GPU` | `host` (macOS) / `lavapipe` else `swiftshader_indirect` (Linux) | emulator GPU mode; Linux defaults to software because headless `host` GL init fails on most VMs. `lavapipe` is used when `emulator -help-gpu` lists it | 
 | `SIM_GO_ANDROID_BOOT_TIMEOUT` | caller's ctx deadline, else `10m` | Android boot deadline (Go duration, e.g. `5m`) |
 | `SIM_GO_SCRCPY_SERVER` | pinned v2.7 (cached) | override scrcpy-server binary path |
 | `SIM_GO_IDB_COMPANION` | pinned v1.1.8 (cached) | override idb_companion binary path |

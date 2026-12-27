@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Adelodunpeter25/sim-go/internal/driver"
@@ -26,14 +27,49 @@ const logTailBytes = 4096
 // Linux VMs/CI — even when DISPLAY points at a dummy Xvfb (:99 here) with no
 // real GL (“Failed to get EGL display. Could not start renderer”). Set
 // SIM_GO_ANDROID_GPU=host on a Linux workstation with a real GPU.
-func resolveGPU(goos, envGPU string) string {
+//
+// The Linux software default is lavapipe when the installed emulator offers it
+// (emulator -help-gpu), else swiftshader_indirect. In manual testing lavapipe
+// survived an animated WebView card that crashed swiftshader_indirect within
+// seconds. Older emulators reject -gpu lavapipe, hence the check.
+func resolveGPU(goos, envGPU string, lavapipe bool) string {
 	if envGPU != "" {
 		return envGPU
 	}
 	if goos == "linux" {
+		if lavapipe {
+			return "lavapipe"
+		}
 		return "swiftshader_indirect"
 	}
 	return "host"
+}
+
+var (
+	lavapipeOnce sync.Once
+	lavapipeOK   bool
+)
+
+// hasLavapipe reports whether the emulator at emu lists the lavapipe GPU mode.
+// Checked once per process; any failure reads as unsupported.
+func hasLavapipe(emu string) bool {
+	lavapipeOnce.Do(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		out, err := exec.CommandContext(ctx, emu, "-help-gpu").CombinedOutput()
+		lavapipeOK = err == nil && lavapipeListed(string(out))
+	})
+	return lavapipeOK
+}
+
+// lavapipeListed finds a mode line such as "     lavapipe   -> Use ...".
+func lavapipeListed(help string) bool {
+	for _, line := range strings.Split(help, "\n") {
+		if f := strings.Fields(line); len(f) > 0 && f[0] == "lavapipe" {
+			return true
+		}
+	}
+	return false
 }
 
 // resolveBootTimeout picks the boot deadline. SIM_GO_ANDROID_BOOT_TIMEOUT
@@ -143,7 +179,7 @@ func (Driver) Boot(ctx context.Context, id string) error {
 	if ram == "" {
 		ram = "4096"
 	}
-	gpu := resolveGPU(runtime.GOOS, os.Getenv("SIM_GO_ANDROID_GPU"))
+	gpu := resolveGPU(runtime.GOOS, os.Getenv("SIM_GO_ANDROID_GPU"), runtime.GOOS == "linux" && hasLavapipe(emu))
 	args := []string{"-avd", id, "-no-boot-anim", "-no-window", "-no-audio", "-no-metrics", "-gpu", gpu, "-memory", ram}
 	// Cold boot only on request; otherwise let the emulator quick-boot.
 	if os.Getenv("SIM_GO_ANDROID_COLD") != "" {
