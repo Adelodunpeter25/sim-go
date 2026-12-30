@@ -42,7 +42,7 @@ sim-go screenshot <platform> <id> <out.png>
   Input verbs (`tap`, `swipe`, `type`, `key`, `press`) go through a pooled
   idb_companion (HID), not `simctl`, which has no input support. The
   companion is started on first use and closed 30 s after the last one.
-- Android (`internal/android`): `adb devices/shell input/screencap`, `emulator -avd -no-boot-anim -no-window -no-audio -no-metrics -gpu <mode> -memory 4096` (`host` on macOS; on Linux `lavapipe` when the emulator supports it, else `swiftshader_indirect`). mac + Linux.
+- Android (`internal/android`): `adb devices/shell input/screencap`, `emulator -avd -no-boot-anim -no-window -no-audio -no-metrics -gpu <mode> -memory 6144` (`host` on macOS; on Linux `lavapipe` when the emulator supports it, else `swiftshader_indirect`). mac + Linux.
 - Live Android video+input (`internal/scrcpy`): pinned scrcpy-server v2.7
   (auto-fetched once, cached; Apache-2.0 Genymobile) pushed to the device and
   spoken to over an adb tunnel — H.264 in, touch/key/text control out. No
@@ -83,7 +83,7 @@ go run ./cmd/sim-go list
 go run ./cmd/sim-serve            # browser preview on :8790
 ```
 
-Env: `ANDROID_HOME`, `SIM_GO_ANDROID_RAM_MB` (default 4096),
+Env: `ANDROID_HOME`, `SIM_GO_ANDROID_RAM_MB` (default 6144),
 `SIM_GO_ANDROID_COLD` (set to force a cold boot with `-no-snapshot`; default is
 quick boot from the AVD snapshot, ~4x faster after the first boot, but state
 persists between boots),

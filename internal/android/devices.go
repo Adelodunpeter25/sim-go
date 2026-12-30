@@ -18,6 +18,9 @@ import (
 // deadline (see resolveBootTimeout).
 const defaultBootTimeout = 10 * time.Minute
 
+// defaultRAMMB is the emulator memory when SIM_GO_ANDROID_RAM_MB is unset.
+const defaultRAMMB = "6144"
+
 // logTailBytes caps how much emulator output is embedded in a boot error.
 const logTailBytes = 4096
 
@@ -93,61 +96,111 @@ func resolveBootTimeout(env string, callerRemaining time.Duration, hasDeadline b
 	return defaultBootTimeout, nil
 }
 
-// List returns connected devices (adb devices) plus known AVDs
-// (emulator -list-avds) that are not currently booted.
-func (Driver) List(ctx context.Context) ([]driver.Device, error) {
-	var devs []driver.Device
+// nameTimeout bounds one "emu avd name": against an offline or half-booted
+// emulator it can otherwise block for a long time.
+const nameTimeout = 3 * time.Second
+
+// connected parses "adb devices" into devices named by their serial.
+func connected(ctx context.Context) ([]driver.Device, error) {
 	out, err := adb(ctx, "devices")
 	if err != nil {
 		return nil, err
 	}
+	var devs []driver.Device
 	for _, line := range strings.Split(string(out), "\n")[1:] {
-		f := strings.Fields(line)
-		if len(f) < 2 {
-			continue
-		}
-		serial, state := f[0], f[1]
-		name := serial
-		if strings.HasPrefix(serial, "emulator-") {
-			// Bound this: against an offline/half-booted device it can
-			// otherwise block for a long time and starve callers (the boot
-			// poll used to need a fast List). On timeout the serial is the
-			// name — callers treat it as an unnamed emulator.
-			nameCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-			if avd, err := adb(nameCtx, "-s", serial, "emu", "avd", "name"); err == nil {
-				if n := strings.TrimSpace(string(avd)); n != "" {
-					// adb shell appends \r; strip it so names compare equal.
-					name = strings.TrimSpace(strings.SplitN(n, "\n", 2)[0])
-				}
-			}
-			cancel()
-		}
-		devs = append(devs, driver.Device{Platform: "android", ID: serial, Name: name, State: state})
-	}
-	// AVDs known but not booted (SDK dirs first, then PATH).
-	if emu := EmulatorBin(); emu != "" {
-		ctx2, cancel := context.WithTimeout(ctx, 15*time.Second)
-		defer cancel()
-		if out, err := exec.CommandContext(ctx2, emu, "-list-avds").CombinedOutput(); err == nil {
-			for _, avd := range strings.Fields(string(out)) {
-				avd = strings.TrimSpace(avd)
-				if avd == "" {
-					continue
-				}
-				dup := false
-				for _, d := range devs {
-					if d.Name == avd {
-						dup = true
-						break
-					}
-				}
-				if !dup {
-					devs = append(devs, driver.Device{Platform: "android", ID: avd, Name: avd, State: "avd"})
-				}
-			}
+		if f := strings.Fields(line); len(f) >= 2 {
+			devs = append(devs, driver.Device{Platform: "android", ID: f[0], Name: f[0], State: f[1]})
 		}
 	}
 	return devs, nil
+}
+
+// nameEmulators fills in the AVD names, all at once. An emulator that does
+// not answer keeps its serial as the name.
+func nameEmulators(ctx context.Context, devs []driver.Device) {
+	var wg sync.WaitGroup
+	for i := range devs {
+		if !strings.HasPrefix(devs[i].ID, "emulator-") {
+			continue
+		}
+		wg.Add(1)
+		go func(d *driver.Device) {
+			defer wg.Done()
+			nameCtx, cancel := context.WithTimeout(ctx, nameTimeout)
+			defer cancel()
+			if avd, err := adb(nameCtx, "-s", d.ID, "emu", "avd", "name"); err == nil {
+				// adb appends \r; strip it so names compare equal.
+				if n := strings.TrimSpace(strings.SplitN(strings.TrimSpace(string(avd)), "\n", 2)[0]); n != "" {
+					d.Name = n
+				}
+			}
+		}(&devs[i])
+	}
+	wg.Wait()
+}
+
+// FindBooted resolves a serial or AVD name to a running device without
+// listing AVDs, which starts the emulator binary. A match by serial leaves
+// Name as the serial.
+func (Driver) FindBooted(ctx context.Context, id string) (driver.Device, bool, error) {
+	devs, err := connected(ctx)
+	if err != nil {
+		return driver.Device{}, false, err
+	}
+	running := devs[:0]
+	for _, d := range devs {
+		if d.State != "device" {
+			continue
+		}
+		if d.ID == id {
+			return d, true, nil
+		}
+		running = append(running, d)
+	}
+	nameEmulators(ctx, running)
+	for _, d := range running {
+		if d.Name == id {
+			return d, true, nil
+		}
+	}
+	return driver.Device{}, false, nil
+}
+
+// List returns connected devices (adb devices) plus known AVDs
+// (emulator -list-avds) that are not currently booted.
+func (Driver) List(ctx context.Context) ([]driver.Device, error) {
+	avds := make(chan []string, 1)
+	go func() { avds <- listAVDs(ctx) }()
+	devs, err := connected(ctx)
+	if err != nil {
+		return nil, err
+	}
+	nameEmulators(ctx, devs)
+	running := map[string]bool{}
+	for _, d := range devs {
+		running[d.Name] = true
+	}
+	for _, avd := range <-avds {
+		if !running[avd] {
+			running[avd] = true
+			devs = append(devs, driver.Device{Platform: "android", ID: avd, Name: avd, State: "avd"})
+		}
+	}
+	return devs, nil
+}
+
+func listAVDs(ctx context.Context) []string {
+	emu := EmulatorBin()
+	if emu == "" {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, emu, "-list-avds").CombinedOutput()
+	if err != nil {
+		return nil
+	}
+	return strings.Fields(string(out))
 }
 
 // Boot starts an AVD by name headless, then waits for boot_completed.
@@ -191,7 +244,7 @@ func (d Driver) boot(ctx context.Context, id string, env map[string]string) erro
 	}
 	ram := lookup("SIM_GO_ANDROID_RAM_MB")
 	if ram == "" {
-		ram = "4096"
+		ram = defaultRAMMB
 	}
 	gpu := resolveGPU(runtime.GOOS, lookup("SIM_GO_ANDROID_GPU"), runtime.GOOS == "linux" && hasLavapipe(emu))
 	args := []string{"-avd", id, "-no-boot-anim", "-no-window", "-no-audio", "-no-metrics", "-gpu", gpu, "-memory", ram}

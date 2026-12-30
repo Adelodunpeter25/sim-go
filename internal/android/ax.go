@@ -44,6 +44,10 @@ func (d Driver) Snapshot(ctx context.Context, id string) (ax.Tree, error) {
 	return ParseUIAutomator(bytes.NewReader(out), sz.w, sz.h)
 }
 
+// SnapshotWaitsForIdle: uiautomator dump only returns once the UI has sent no
+// accessibility event for a second, so one capture is already a settled one.
+func (Driver) SnapshotWaitsForIdle() bool { return true }
+
 // TapNormalized taps at normalized coordinates in the current display space.
 func (d Driver) TapNormalized(ctx context.Context, id string, x, y float64) error {
 	w, h, err := d.DisplaySize(ctx, id)

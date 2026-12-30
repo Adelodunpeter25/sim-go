@@ -38,6 +38,7 @@ func New() *Client {
 		"android": android.Driver{},
 	}}
 	c.hub = newStreamHub(c.ListAll)
+	c.hub.find = c.findBooted
 	return c
 }
 
@@ -97,6 +98,43 @@ func (c *Client) ListAll(ctx context.Context) ([]Device, error) {
 // Restore (or a reboot without slim) instead of surfacing a raw adb/monkey dump.
 var ErrPackageDisabled = errors.New("package disabled")
 
+// bootedFinder is implemented by drivers that can find a running device
+// faster than by listing every device they know.
+type bootedFinder interface {
+	FindBooted(ctx context.Context, id string) (Device, bool, error)
+}
+
+func (c *Client) findBooted(ctx context.Context, platform, id string) (Device, bool, error) {
+	d, err := c.Driver(platform)
+	if err != nil {
+		return Device{}, false, err
+	}
+	return findBooted(ctx, d, id)
+}
+
+// findBooted returns the running device with this ID, else with this name.
+func findBooted(ctx context.Context, d Driver, id string) (Device, bool, error) {
+	if f, ok := d.(bootedFinder); ok {
+		return f.FindBooted(ctx, id)
+	}
+	devs, err := d.List(ctx)
+	if err != nil {
+		return Device{}, false, err
+	}
+	for _, byName := range []bool{false, true} {
+		for _, dev := range devs {
+			matched := dev.ID == id
+			if byName {
+				matched = dev.Name == id
+			}
+			if matched && (dev.State == "Booted" || dev.State == "device") {
+				return dev, true, nil
+			}
+		}
+	}
+	return Device{}, false, nil
+}
+
 // ResolveID maps any accepted device identifier — serial/UDID or AVD/simulator
 // name — to the canonical live ID the drivers' verbs expect (Android:
 // emulator-XXXX serial; iOS: UDID). Exact ID wins over name; only booted
@@ -109,21 +147,10 @@ func (c *Client) ResolveID(ctx context.Context, platform, id string) (string, er
 	if err != nil {
 		return "", err
 	}
-	devs, err := d.List(ctx)
-	if err != nil {
+	if dev, ok, err := findBooted(ctx, d, id); err != nil {
 		return "", err
-	}
-	// Exact ID first (serial/UDID), then name (AVD name).
-	for _, wantName := range []bool{false, true} {
-		for _, dev := range devs {
-			matched := dev.Name == id
-			if !wantName {
-				matched = dev.ID == id
-			}
-			if matched && (dev.State == "Booted" || dev.State == "device") {
-				return dev.ID, nil
-			}
-		}
+	} else if ok {
+		return dev.ID, nil
 	}
 	if died := android.ExitError(id); platform == "android" && died != nil {
 		return "", fmt.Errorf("no booted %s device %q: %w", platform, id, died)
@@ -136,6 +163,12 @@ func (c *Client) IsBooted(ctx context.Context, platform, id string) (bool, error
 	d, err := c.Driver(platform)
 	if err != nil {
 		return false, err
+	}
+	// The full list is only needed to tell a shutdown device from an unknown one.
+	if f, ok := d.(bootedFinder); ok {
+		if _, booted, err := f.FindBooted(ctx, id); err == nil && booted {
+			return true, nil
+		}
 	}
 	devs, err := d.List(ctx)
 	if err != nil {

@@ -12,8 +12,9 @@ import (
 // in a viewer's queue.
 const maxReplay = packetBuffer - 4
 
-// streamIdle is how long a session with no viewers stays up.
-const streamIdle = 2 * time.Minute
+// streamIdle is how long a session with no viewers stays up. The device keeps
+// encoding meanwhile, so it only covers a reload or a quick return.
+const streamIdle = 15 * time.Second
 
 // backend is one platform's device session: it produces frames into the
 // session and consumes input. Implementations: scrcpy (android), idb (ios).
@@ -35,7 +36,9 @@ type streamHub struct {
 	sessions map[string]*session
 	idle     time.Duration
 	list     func(ctx context.Context) ([]Device, error)
-	open     func(ctx context.Context, platform, id string, q StreamQuality) (backend, error)
+	// find, if set, looks a running device up on one platform only.
+	find func(ctx context.Context, platform, id string) (Device, bool, error)
+	open func(ctx context.Context, platform, id string, q StreamQuality) (backend, error)
 }
 
 func newStreamHub(list func(context.Context) ([]Device, error)) *streamHub {
@@ -96,6 +99,14 @@ func notFound(format string, args ...any) error {
 
 // resolve turns whatever the caller sent into the identifier backends key on.
 func (h *streamHub) resolve(ctx context.Context, platform, id string) (string, error) {
+	if h.find != nil {
+		d, ok, err := h.find(ctx, platform, id)
+		// scrcpy streams are for emulators only, see resolveSerial.
+		if err == nil && ok && (platform != "android" || strings.HasPrefix(d.ID, "emulator-")) {
+			return d.ID, nil
+		}
+	}
+	// Not running: the full list says why.
 	devs, err := h.list(ctx)
 	if err != nil {
 		return "", &tagged{err: err, kind: ErrDeviceNotFound}

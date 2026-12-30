@@ -24,7 +24,7 @@ type Session struct {
 
 	conn    *grpc.ClientConn
 	client  gen.CompanionServiceClient
-	process *exec.Cmd
+	process *process
 	errLog  *os.File
 	logPath string
 	port    int
@@ -57,10 +57,11 @@ func Start(ctx context.Context, udid string) (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	proc := exec.Command(bin, "--udid", udid, "--grpc-port", strconv.Itoa(port))
-	proc.Stderr = logF
-	proc.Stdout = logF
-	if err := proc.Start(); err != nil {
+	cmd := exec.Command(bin, "--udid", udid, "--grpc-port", strconv.Itoa(port))
+	cmd.Stderr = logF
+	cmd.Stdout = logF
+	proc, err := startProcess(cmd)
+	if err != nil {
 		_ = logF.Close()
 		return nil, fmt.Errorf("start idb_companion: %w", err)
 	}
@@ -96,19 +97,12 @@ func (s *Session) waitReady(timeout time.Duration) error {
 			// Describe call right after is the real readiness proof.
 			return nil
 		}
-		if exited(s.process) {
+		if s.process.exited() {
 			return fmt.Errorf("idb_companion exited early: %s", s.serverError())
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
 	return fmt.Errorf("idb_companion never listened: %s", s.serverError())
-}
-
-func exited(proc *exec.Cmd) bool {
-	if proc == nil || proc.Process == nil {
-		return true
-	}
-	return !processAlive(proc.Process.Pid)
 }
 
 // Close kills the companion. Idempotent.
@@ -122,9 +116,8 @@ func (s *Session) Close() {
 	if s.conn != nil {
 		_ = s.conn.Close()
 	}
-	if s.process != nil && s.process.Process != nil {
-		_ = s.process.Process.Kill()
-		_ = s.process.Wait()
+	if s.process != nil {
+		s.process.kill()
 	}
 	if s.errLog != nil {
 		_ = s.errLog.Close()

@@ -13,6 +13,7 @@ import (
 	"math"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Adelodunpeter25/sim-go/internal/idb"
@@ -21,7 +22,7 @@ import (
 
 const (
 	iosFps            = 30
-	iosScale          = 1.0 // native pixels
+	iosScale          = 0.5 // of native pixels: sharp enough for a mirror, a quarter of the work
 	iosDragThreshold  = 8.0 // points of travel that turn a press into a drag
 	iosSwipeDragSecs  = 0.2
 	iosSwipeScrollSec = 0.1
@@ -264,6 +265,8 @@ type iosBackend struct {
 	fps           uint64
 	scale         float64
 	bitrate       int
+	// size is the video size packed as w<<32|h; viewers send touches in it.
+	size atomic.Uint64
 
 	mu sync.Mutex
 	ss *session
@@ -275,17 +278,47 @@ func openIOS(ctx context.Context, udid string, q StreamQuality) (backend, error)
 	if err != nil {
 		return nil, err
 	}
-	return &iosBackend{
+	b := &iosBackend{
 		lease: lease, ib: lease.Session,
 		started: time.Now(), restart: make(chan struct{}, 1),
 		fps: q.iosFPS(), scale: q.iosScale(), bitrate: q.iosBitRate(),
-	}, nil
+	}
+	// A guess until the first SPS gives the real size.
+	w, h := b.nativeSize()
+	b.size.Store(packSize(int(float64(w)*b.scale+0.5), int(float64(h)*b.scale+0.5)))
+	return b, nil
+}
+
+func (b *iosBackend) nativeSize() (int, int) {
+	dims := b.ib.Desc.GetTargetDescription().GetScreenDimensions()
+	return int(dims.GetWidth()), int(dims.GetHeight())
+}
+
+func (b *iosBackend) videoSize() (int, int) {
+	v := b.size.Load()
+	return int(v >> 32), int(uint32(v))
+}
+
+// toPoints maps video pixels to the device points HID wants.
+func (b *iosBackend) toPoints(x, y int) (float64, float64) {
+	pxX, pxY := b.ib.Points()
+	nw, nh := b.nativeSize()
+	vw, vh := b.videoSize()
+	return videoToPoint(x, vw, nw, pxX), videoToPoint(y, vh, nh, pxY)
+}
+
+// videoToPoint maps one coordinate: video pixel to native pixel to point.
+func videoToPoint(v, video, native int, pxPerPoint float64) float64 {
+	n := float64(v)
+	if video > 0 && native > 0 {
+		n = n * float64(native) / float64(video)
+	}
+	return n / pxPerPoint
 }
 
 func (b *iosBackend) info() (int, int, string) {
-	desc := b.ib.Desc.GetTargetDescription()
-	dims := desc.GetScreenDimensions()
-	return int(dims.GetWidth()), int(dims.GetHeight()), desc.GetName()
+	w, h := b.videoSize()
+	return w, h, b.ib.Desc.GetTargetDescription().GetName()
 }
 
 // pump reads the companion's H.264 pipe, reassembles pictures, and publishes
@@ -351,6 +384,10 @@ func (b *iosBackend) pump(ss *session) {
 			}
 			aus, desc, codec := asm.push(chunk)
 			if desc != nil {
+				if w, h, err := scrcpy.SPSSize(asm.sentSPS); err == nil {
+					b.size.Store(packSize(w, h))
+					ss.setSize(w, h)
+				}
 				ss.publishDesc(desc, codec)
 			}
 			for _, au := range aus {
@@ -410,14 +447,9 @@ func (b *iosBackend) do(fn func(context.Context) error) error {
 }
 
 func (b *iosBackend) input(in Input) error {
-	// The wire speaks video pixels; HID wants device points.
-	pxX, pxY := b.ib.Points()
-	toPoint := func(x, y int) (float64, float64) {
-		return float64(x) / pxX, float64(y) / pxY
-	}
 	switch in.Type {
 	case "touch":
-		x, y := toPoint(in.X, in.Y)
+		x, y := b.toPoints(in.X, in.Y)
 		return b.touchInput(strings.ToLower(in.Action), x, y)
 	case "scroll":
 		// A wheel burst would queue one blocking HID swipe each and stall
@@ -474,7 +506,8 @@ func (b *iosBackend) drainScroll() {
 			return
 		}
 		b.scrollMu.Unlock()
-		x, y := float64(in.X)/pxX, float64(in.Y)/pxY
+		x, y := b.toPoints(in.X, in.Y)
+		// Wheel deltas are the viewer's own units, not a distance in the video.
 		endX, endY := x+in.DX/pxX, y+in.DY/pxY
 		_ = b.do(func(ctx context.Context) error {
 			return b.ib.Swipe(ctx, x, y, endX, endY, iosSwipeScrollSec)

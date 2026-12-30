@@ -32,7 +32,7 @@ const (
 )
 
 // StreamQuality tunes the encoder when a session starts. Zero fields keep
-// the defaults (4 Mbps; Android 1280px/60fps, iOS native/30fps).
+// the defaults (4 Mbps; Android 1280px/60fps, iOS half size/30fps).
 type StreamQuality struct {
 	MaxSize int     // Android: longest edge in pixels
 	MaxFPS  int     // frames per second
@@ -219,7 +219,7 @@ func (s *Stream) Button(name string) error { return s.Input(Input{Type: "button"
 // Reset asks the backend for a fresh key frame.
 func (s *Stream) Reset() error { return s.Input(Input{Type: "reset"}) }
 
-// Close detaches this viewer. The last Close arms a 30s idle timer, after
+// Close detaches this viewer. The last Close arms a short idle timer, after
 // which the shared device session is torn down unless someone re-attaches.
 func (s *Stream) Close() error {
 	s.sess.detach(s, nil)
