@@ -51,7 +51,7 @@ func (p *Pool) Acquire(ctx context.Context, udid string) (*Lease, error) {
 	for {
 		p.mu.Lock()
 		e, ok := p.entries[udid]
-		if ok && e.sess != nil && e.sess.process != nil && exited(e.sess.process) {
+		if ok && e.sess != nil && e.sess.process != nil && e.sess.process.exited() {
 			// Dead companion: drop it so the next pass starts a fresh one.
 			delete(p.entries, udid)
 			if e.timer != nil {

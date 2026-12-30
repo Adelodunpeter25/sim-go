@@ -90,7 +90,8 @@ func Select(v string) Target { return Target{Selector: v} }
 func At(x, y float64) Target { return Target{Point: &AXPoint{X: x, Y: y}} }
 
 // ActionOptions tunes an action. Settle=true waits for the AX tree to stop
-// changing after dispatch (two consecutive identical captures), then returns a
+// changing after dispatch (two consecutive identical captures, or one where the
+// platform itself waits for an idle UI, as Android does), then returns a
 // diff with freshly minted refs. Timeout bounds the wait (default 5s); on
 // timeout the last capture is returned with Settled=false.
 type ActionOptions struct {
@@ -441,7 +442,21 @@ func treeSig(nodes []ax.Node) string {
 	return b.String()
 }
 
-// settleTree polls until two consecutive captures match or the timeout hits.
+// idleSnapshotter is implemented by drivers whose Snapshot itself waits until
+// the UI stops changing, so a second capture proves nothing more.
+type idleSnapshotter interface{ SnapshotWaitsForIdle() bool }
+
+func (s *Session) snapshotSettles() bool {
+	d, err := s.client.Driver(s.platform)
+	if err != nil {
+		return false
+	}
+	i, ok := d.(idleSnapshotter)
+	return ok && i.SnapshotWaitsForIdle()
+}
+
+// settleTree polls until two consecutive captures match (one is enough if the
+// driver's capture waits for an idle UI) or the timeout hits.
 // It always returns at least one capture; settled reports stability.
 func (s *Session) settleTree(ctx context.Context, timeout time.Duration) (ax.Tree, bool, error) {
 	if timeout <= 0 {
@@ -450,6 +465,7 @@ func (s *Session) settleTree(ctx context.Context, timeout time.Duration) (ax.Tre
 	deadline := time.Now().Add(timeout)
 	var prev string
 	havePrev := false
+	once := s.snapshotSettles()
 	var tree ax.Tree
 	var lastErr error
 	for {
@@ -467,6 +483,9 @@ func (s *Session) settleTree(ctx context.Context, timeout time.Duration) (ax.Tre
 			havePrev = false
 		default:
 			tree, lastErr = t, nil
+			if once {
+				return tree, true, nil
+			}
 			sig := treeSig(t.Nodes)
 			if havePrev && sig == prev {
 				return tree, true, nil

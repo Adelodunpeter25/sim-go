@@ -569,14 +569,16 @@ sim-go screenshot <platform> <id> <out.png>
 One websocket per viewer at `/api/stream?platform=ios|android&id=<dev>`.
 One shared server-side session per device: the first attach starts it (push
 helper, tunnel, handshake — takes seconds), each extra viewer just joins,
-and after zero viewers for 30 s the session is killed.
+and after zero viewers for 15 s the session is killed.
 
 - A late joiner automatically gets description + a **fresh key frame** first,
   so it can decode immediately.
 - The server sends WS pings every 54 s and drops silent peers; standard
   websocket libraries answer automatically.
-- Stream is capped at 1280 px on the long edge, 60 fps, ~6 Mbps. Server
-  policy, not negotiation.
+- Defaults: Android 1280 px on the long edge at 60 fps, iOS half the native
+  size at 30 fps, both 4 Mbps. The viewer that starts the session can change
+  them with `max_size` (Android), `scale` (iOS, `1` is native), `max_fps` and
+  `bitrate`.
 
 ### Server → viewer
 
@@ -687,7 +689,7 @@ canvas and use non-passive wheel listeners.
 - Companion emits Annex-B → server reassembles pictures and converts to AVCC,
   so clients need no iOS-specific code.
 - HID works in device **points**; stream is in pixels. Server converts using
-  the reported pixels-per-point scale.
+  the video size and the reported pixels-per-point scale.
 - **Gesture replays on release**: down→up with travel ≤ 8 pt is a tap,
   anything further is a swipe from down to up. `move` is accepted and ignored,
   so drags show no motion until release.
@@ -717,7 +719,7 @@ rotation handling, multi-display, or recording.
 | Variable | Default | Purpose |
 |---|---|---|
 | `ANDROID_HOME` | — | Android SDK location (adb, emulator) |
-| `SIM_GO_ANDROID_RAM_MB` | `4096` | emulator RAM |
+| `SIM_GO_ANDROID_RAM_MB` | `6144` | emulator RAM |
 | `SIM_GO_ANDROID_COLD` | unset | any value forces Android cold boot (`-no-snapshot`) instead of quick boot |
 | `SIM_GO_ANDROID_GPU` | `host` (macOS) / `lavapipe` else `swiftshader_indirect` (Linux) | emulator GPU mode; Linux defaults to software because headless `host` GL init fails on most VMs. `lavapipe` is used when `emulator -help-gpu` lists it | 
 | `SIM_GO_ANDROID_BOOT_TIMEOUT` | caller's ctx deadline, else `10m` | Android boot deadline (Go duration, e.g. `5m`) |
@@ -829,6 +831,7 @@ and the tail of its log.
 
 With `ActionOptions{Settle: true}` an action polls the AX tree every 150 ms until two
 consecutive captures are identical (role, label, id, value, enabled, focused, bounds),
+or once on Android, where `uiautomator` itself waits for an idle UI,
 up to `Timeout` (default 5 s). `ActionResult.Settled` is false if it timed out (for
 example an endless animation); the last capture is still returned and published, so
 act on it with care. The result carries a fresh full frame (`Observation`) and a diff
