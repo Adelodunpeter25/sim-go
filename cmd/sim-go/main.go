@@ -57,7 +57,7 @@ usage:
 
 env:
   ANDROID_HOME             Android SDK location (adb/emulator discovery)
-  SIM_GO_ANDROID_RAM_MB    guest RAM for boot android (default 4096)
+  SIM_GO_ANDROID_RAM_MB    guest RAM for boot android (default 6144)
   SIM_GO_ANDROID_GPU       emulator GPU: host (default on macOS) or
                            lavapipe (default on Linux when the emulator
                            supports it) or swiftshader_indirect (Linux
